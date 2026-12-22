@@ -29,6 +29,7 @@ JOB_TIMEOUT = 45 * 60
 TRANSFER_TIMEOUT = 10 * 60
 STOP_TIMEOUT = 90
 SESSION_NAME = re.compile(r"video-clip-pi-[0-9a-f]{12}")
+JOB_STAGE = re.compile(r"^CLIP_JOB_STAGE (input|setup|processing|output)$", re.MULTILINE)
 COLAB_ERROR_REASONS = (
     (r"\bConnection was lost\b", "Connection was lost"),
     (r"\bTimeout waiting for\b", "Timeout waiting for Colab"),
@@ -47,8 +48,20 @@ def resolve_render_gpu() -> str | None:
     raise ValueError(f"COLAB_RENDER_GPU は CPU、none、または {allowed} を指定してください")
 
 
-def runtime_label(gpu: str | None) -> str:
-    return "CPU" if gpu is None else gpu
+def resolve_render_high_mem(gpu: str | None) -> bool:
+    high_mem = os.environ.get("COLAB_RENDER_HIGH_MEM", "").strip().lower()
+    if not high_mem:
+        return gpu is None
+    if high_mem in {"1", "true", "yes", "on"}:
+        return True
+    if high_mem in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError("COLAB_RENDER_HIGH_MEM は true または false を指定してください")
+
+
+def runtime_label(gpu: str | None, *, high_mem: bool = False) -> str:
+    base = "CPU" if gpu is None else gpu
+    return f"{base} (High-RAM)" if high_mem else base
 
 
 def _run(
@@ -60,8 +73,21 @@ def _run(
             args, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", check=False,
             timeout=timeout, env=env,
         )
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"{operation} がタイムアウトしました") from None
+    except subprocess.TimeoutExpired as exc:
+        message = f"{operation} がタイムアウトしました"
+        if operation == "Colab exec" and exc.stdout:
+            stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout
+            stdout = stdout.replace("\r\n", "\n")
+            diagnostics = []
+            stages = JOB_STAGE.findall(stdout)
+            if stages:
+                diagnostics.append(f"stage={stages[-1]}")
+            heartbeats = len(re.findall(r"^CLIP_JOB_HEARTBEAT$", stdout, re.MULTILINE))
+            if heartbeats:
+                diagnostics.append(f"heartbeats={heartbeats}")
+            if diagnostics:
+                message += f" ({', '.join(diagnostics)})"
+        raise RuntimeError(message) from None
     except OSError as exc:
         raise RuntimeError(f"{operation} を開始できませんでした ({type(exc).__name__})") from None
 
@@ -80,9 +106,7 @@ class Colab:
         result = _run([*self.command, operation, *args], operation=f"Colab {operation}",
                       timeout=timeout, env=self.env)
         if result.returncode != 0:
-            stages = re.findall(
-                r"^CLIP_JOB_STAGE (input|setup|processing|output)$", result.stdout, re.MULTILINE,
-            )
+            stages = JOB_STAGE.findall(result.stdout)
             stage = f", stage={stages[-1]}" if operation == "exec" and stages else ""
             detail = ""
             if operation == "exec" and (
@@ -115,7 +139,9 @@ class Colab:
         self.marker.unlink()
         logger.info("Colab ランタイム解放確認: %s", name)
 
-    def execute(self, directory: Path, bundle: Path, output: Path, *, gpu: str | None = None) -> None:
+    def execute(
+        self, directory: Path, bundle: Path, output: Path, *, gpu: str | None = None, high_mem: bool = False,
+    ) -> None:
         name = f"video-clip-pi-{uuid.uuid4().hex[:12]}"
         deadline = time.monotonic() + JOB_TIMEOUT
 
@@ -130,11 +156,11 @@ class Colab:
             marker.write(name)
         job_succeeded = False
         try:
-            logger.info("Colab %s ランタイムを起動: %s", runtime_label(gpu), name)
-            if gpu is None:
-                run("new", timeout=300)
-            else:
-                run("new", "--gpu", gpu, timeout=300)
+            logger.info("Colab %s ランタイムを起動: %s", runtime_label(gpu, high_mem=high_mem), name)
+            new_args = ["--gpu", gpu] if gpu is not None else []
+            if high_mem:
+                new_args.append("--high-mem")
+            run("new", *new_args, timeout=300)
             for part in split_parts(bundle, directory, "input"):
                 run("upload", str(part), f"content/{part.name}", timeout=120)
                 part.unlink()
@@ -196,6 +222,7 @@ def process_row(
     transcribe = row.status == Status.DOWNLOADED
     try:
         gpu = "T4" if transcribe else resolve_render_gpu()
+        high_mem = False if transcribe else resolve_render_high_mem(gpu)
         clip_id = _basename(row.clip_id)
         raw_source = _drive_file(raw_remote, "01_raw", row.raw_file)
         config = worker_dir / "config/mask_presets.yaml"
@@ -249,7 +276,7 @@ def process_row(
             raw.unlink()
             result = directory / "result"
             started = time.monotonic()
-            colab.execute(directory, bundle, result, gpu=gpu)
+            colab.execute(directory, bundle, result, gpu=gpu, high_mem=high_mem)
             elapsed = time.monotonic() - started
             if not transcribe and result.stat().st_size == 0:
                 raise ValueError("焼き込み出力が空です")
@@ -271,5 +298,5 @@ def process_row(
         updated_at=now_jst_str(), error_detail="",
     )
     logger.info("Colab ジョブ完了: row=%d file=%s runtime=%s elapsed=%.1fs",
-                row.row_idx, output, runtime_label(gpu), elapsed)
+                row.row_idx, output, runtime_label(gpu, high_mem=high_mem), elapsed)
     return 0

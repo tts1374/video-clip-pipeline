@@ -11,7 +11,14 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from clip_pipeline.colab_worker import COLAB_STATUSES, Colab, process_row, resolve_render_gpu, runtime_label
+from clip_pipeline.colab_worker import (
+    COLAB_STATUSES,
+    Colab,
+    process_row,
+    resolve_render_gpu,
+    resolve_render_high_mem,
+    runtime_label,
+)
 from clip_pipeline.schema import (
     QUEUE_SHEET_NAME,
     QueueRow,
@@ -219,9 +226,11 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
     try:
         colab_enabled = args.colab or (worker_dir / "colab.enabled").is_file()
         render_gpu = None
+        render_high_mem = False
         if colab_enabled and args.dry_run:
             try:
                 render_gpu = resolve_render_gpu()
+                render_high_mem = resolve_render_high_mem(render_gpu)
             except ValueError as exc:
                 logger.error("%s", exc)
                 return 1
@@ -259,9 +268,11 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
             if args.dry_run:
                 transcribe = row.status == Status.DOWNLOADED
                 gpu = "T4" if transcribe else render_gpu
+                high_mem = False if transcribe else render_high_mem
                 action = "文字起こし" if transcribe else "字幕焼き込み"
                 print(f"[DRY-RUN] row={row.row_idx} clip_id={row.clip_id} status={row.status}")
-                print(f"[DRY-RUN] Colab {runtime_label(gpu)}: {action}、Drive に保存、ランタイム解放")
+                label = runtime_label(gpu, high_mem=high_mem)
+                print(f"[DRY-RUN] Colab {label}: {action}、Drive に保存、ランタイム解放")
                 return 0
             return process_row(colab, spreadsheet, ws, row, work_dir=work_dir,
                                worker_dir=worker_dir, raw_remote=rclone_remote)

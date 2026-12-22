@@ -18,28 +18,35 @@ def _sheet_row(status: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("status", "args", "render_gpu", "launch", "preview", "exit_code"),
+    ("status", "args", "render_gpu", "render_high_mem", "launch", "preview", "error_var"),
     [
-        (Status.DOWNLOADED, ["--colab"], None, False, None, 0),
-        (Status.AWAITING_RENDER, ["--colab"], None, True, None, 0),
-        (Status.TRANSCRIBED, ["--colab"], None, False, None, 0),
-        (Status.DOWNLOADED, [], None, False, None, 0),
-        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], None, False, "CPU", 0),
-        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], "T4", False, "T4", 0),
-        (Status.DOWNLOADED, ["--colab", "--dry-run"], "cpu", False, None, 0),
-        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], "invalid-gpu", False, None, 1),
+        (Status.DOWNLOADED, ["--colab"], None, None, False, None, None),
+        (Status.AWAITING_RENDER, ["--colab"], None, None, True, None, None),
+        (Status.TRANSCRIBED, ["--colab"], None, None, False, None, None),
+        (Status.DOWNLOADED, [], None, None, False, None, None),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], None, None, False, "CPU (High-RAM)", None),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], None, "false", False, "CPU", None),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], "T4", None, False, "T4", None),
+        (Status.DOWNLOADED, ["--colab", "--dry-run"], "cpu", None, False, None, None),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], "invalid-gpu", None, False, None, "COLAB_RENDER_GPU"),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], None, "invalid-high-mem",
+         False, None, "COLAB_RENDER_HIGH_MEM"),
     ],
 )
-def test_poll_launch_gate(tmp_path, monkeypatch, capsys, caplog, status, args, render_gpu, launch, preview, exit_code):
+def test_poll_launch_gate(
+    tmp_path, monkeypatch, capsys, caplog, status, args, render_gpu, render_high_mem, launch, preview, error_var,
+):
     flock = Mock()
     monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(flock=flock, LOCK_EX=1, LOCK_NB=2, LOCK_UN=4))
     monkeypatch.setenv("SPREADSHEET_ID", "test")
     monkeypatch.setenv("SERVICE_ACCOUNT_JSON", "unused")
     monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
-    if render_gpu is None:
-        monkeypatch.delenv("COLAB_RENDER_GPU", raising=False)
-    else:
-        monkeypatch.setenv("COLAB_RENDER_GPU", render_gpu)
+    render_env = {"COLAB_RENDER_GPU": render_gpu, "COLAB_RENDER_HIGH_MEM": render_high_mem}
+    for name, value in render_env.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
     monkeypatch.setattr(pi_worker.os.path, "ismount", lambda _: True)
     ws = Mock()
     ws.get_all_values.return_value = [["header"], _sheet_row(status)]
@@ -49,17 +56,17 @@ def test_poll_launch_gate(tmp_path, monkeypatch, capsys, caplog, status, args, r
     cleanup = Mock()
     monkeypatch.setattr(pi_worker.Colab, "stop_pending", cleanup)
 
-    assert pi_worker.main(args, base_dir=tmp_path) == exit_code
+    assert pi_worker.main(args, base_dir=tmp_path) == (1 if error_var else 0)
 
     assert process_row.called == launch
     assert cleanup.called == ("--colab" in args and "--dry-run" not in args)
     stdout = capsys.readouterr().out
     if preview is not None:
         assert f"[DRY-RUN] Colab {preview}:" in stdout
-    if exit_code:
+    if error_var:
         assert not stdout
-        assert "COLAB_RENDER_GPU" in caplog.text
-        assert render_gpu not in caplog.text
+        assert error_var in caplog.text
+        assert render_env[error_var] not in caplog.text
     ws.batch_update.assert_not_called()
 
 
@@ -76,14 +83,21 @@ def test_poll_does_not_touch_colab_when_lock_is_held(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("execute_options", "new_options"),
-    [({}, []), ({"gpu": "T4"}, ["--gpu", "T4"])],
-    ids=["cpu", "t4"],
+    ("execute_options", "new_options", "runtime"),
+    [
+        ({}, [], "CPU"),
+        ({"high_mem": False}, [], "CPU"),
+        ({"high_mem": True}, ["--high-mem"], "CPU (High-RAM)"),
+        ({"gpu": "T4"}, ["--gpu", "T4"], "T4"),
+        ({"gpu": "T4", "high_mem": True}, ["--gpu", "T4", "--high-mem"], "T4 (High-RAM)"),
+    ],
+    ids=["cpu", "cpu-standard", "cpu-high-ram", "t4", "t4-high-ram"],
 )
 @pytest.mark.parametrize("fail_upload", [False, True])
 def test_colab_session_released_after_execution_or_failure(
-    tmp_path, monkeypatch, fail_upload, execute_options, new_options,
+    tmp_path, monkeypatch, caplog, fail_upload, execute_options, new_options, runtime,
 ):
+    caplog.set_level("INFO", logger=colab_worker.__name__)
     worker = colab_worker.Colab(tmp_path)
     input_file = tmp_path / "input.zip"
     input_file.write_bytes(b"input")
@@ -118,6 +132,7 @@ def test_colab_session_released_after_execution_or_failure(
         assert output_file.read_bytes() == b"out"
         assert operations == ["new", "upload", "exec", "download", "download", "stop"]
     assert not worker.marker.exists()
+    assert f"Colab {runtime} ランタイムを起動:" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -143,6 +158,33 @@ def test_resolve_render_gpu_rejects_invalid_value(monkeypatch):
         colab_worker.resolve_render_gpu()
 
     assert "invalid-gpu" not in str(error.value)
+
+
+@pytest.mark.parametrize("gpu", [None, "T4"])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None), ("", None), ("  ", None),
+        ("true", True), ("1", True), (" YeS ", True), ("on", True),
+        ("false", False), ("0", False), (" No ", False), ("off", False),
+    ],
+)
+def test_resolve_render_high_mem(monkeypatch, gpu, value, expected):
+    if value is None:
+        monkeypatch.delenv("COLAB_RENDER_HIGH_MEM", raising=False)
+    else:
+        monkeypatch.setenv("COLAB_RENDER_HIGH_MEM", value)
+
+    assert colab_worker.resolve_render_high_mem(gpu) is ((gpu is None) if expected is None else expected)
+
+
+def test_resolve_render_high_mem_rejects_invalid_value(monkeypatch):
+    monkeypatch.setenv("COLAB_RENDER_HIGH_MEM", "synthetic-secret")
+
+    with pytest.raises(ValueError) as error:
+        colab_worker.resolve_render_high_mem(None)
+
+    assert str(error.value) == "COLAB_RENDER_HIGH_MEM は true または false を指定してください"
 
 
 def test_stop_failure_keeps_session_for_next_poll(tmp_path, monkeypatch):
@@ -305,8 +347,47 @@ def test_colab_run_reports_only_allowlisted_details(tmp_path, monkeypatch, opera
     assert str(error.value) == f"Colab {operation} に失敗しました ({expected})"
 
 
+@pytest.mark.parametrize(
+    ("operation", "stdout", "suffix"),
+    [
+        (
+            "exec",
+            (
+                "CLIP_JOB_STAGE input\nAuthorization: Bearer synthetic-secret\n"
+                "CLIP_JOB_STAGE processing\nCLIP_JOB_HEARTBEAT\nCLIP_JOB_HEARTBEAT\n"
+                "CLIP_JOB_STAGE output synthetic-secret\nCLIP_JOB_HEARTBEAT synthetic-secret\n"
+                "prefix CLIP_JOB_HEARTBEAT\nCLIP_JOB_ERROR FFmpeg failed\n"
+            ),
+            " (stage=processing, heartbeats=2)",
+        ),
+        ("exec", b"\xffprivate/path\r\nCLIP_JOB_STAGE setup\r\nCLIP_JOB_HEARTBEAT\r\n",
+         " (stage=setup, heartbeats=1)"),
+        ("exec", "CLIP_JOB_STAGE output", " (stage=output)"),
+        ("exec", "CLIP_JOB_HEARTBEAT\n", " (heartbeats=1)"),
+        ("exec", "https://example.invalid/?token=synthetic-secret\nCLIP_JOB_STAGE private/path\n", ""),
+        ("exec", None, ""),
+        ("upload", "CLIP_JOB_STAGE processing\nCLIP_JOB_HEARTBEAT\n", ""),
+    ],
+)
+def test_colab_run_timeout_reports_only_allowlisted_stdout_markers(
+    tmp_path, monkeypatch, operation, stdout, suffix,
+):
+    timeout = subprocess.TimeoutExpired(
+        ["colab", "--config", "private/path"], 10, output=stdout,
+        stderr="CLIP_JOB_STAGE setup\nCLIP_JOB_HEARTBEAT\nAuthorization: Bearer synthetic-secret\n",
+    )
+    monkeypatch.setattr(colab_worker.subprocess, "run", Mock(side_effect=timeout))
+
+    with pytest.raises(RuntimeError) as error:
+        colab_worker.Colab(tmp_path).run(operation, timeout=10)
+
+    assert str(error.value) == f"Colab {operation} がタイムアウトしました{suffix}"
+    assert error.value.__suppress_context__
+
+
 def test_render_config_import_error_is_recorded_without_raw_exception(tmp_path, monkeypatch, caplog):
     monkeypatch.delenv("COLAB_RENDER_GPU", raising=False)
+    monkeypatch.delenv("COLAB_RENDER_HIGH_MEM", raising=False)
     cells = _sheet_row(Status.AWAITING_RENDER)
     ws = Mock()
     ws.row_values.return_value = cells
@@ -329,20 +410,27 @@ def test_render_config_import_error_is_recorded_without_raw_exception(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    ("status", "result_status", "output", "folder", "task", "render_gpu", "expected_gpu"),
+    ("status", "result_status", "output", "folder", "task", "render_gpu", "expected_gpu", "expected_high_mem", "runtime"),
     [
-        (Status.DOWNLOADED, Status.TRANSCRIBED, "test_001.srt", "02_srt", "transcribe", "cpu", "T4"),
-        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output", "render", None, None),
-        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output", "render", "T4", "T4"),
+        (Status.DOWNLOADED, Status.TRANSCRIBED, "test_001.srt", "02_srt", "transcribe", "cpu", "T4", False, "T4"),
+        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output",
+         "render", None, None, True, "CPU (High-RAM)"),
+        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output",
+         "render", "T4", "T4", False, "T4"),
     ],
 )
 def test_publish_staged_result(
-    tmp_path, monkeypatch, caplog, status, result_status, output, folder, task, render_gpu, expected_gpu,
+    tmp_path, monkeypatch, caplog, status, result_status, output, folder, task,
+    render_gpu, expected_gpu, expected_high_mem, runtime,
 ):
     if render_gpu is None:
         monkeypatch.delenv("COLAB_RENDER_GPU", raising=False)
     else:
         monkeypatch.setenv("COLAB_RENDER_GPU", render_gpu)
+    if task == "transcribe":
+        monkeypatch.setenv("COLAB_RENDER_HIGH_MEM", "true")
+    else:
+        monkeypatch.delenv("COLAB_RENDER_HIGH_MEM", raising=False)
     caplog.set_level("INFO", logger=colab_worker.__name__)
     cells = _sheet_row(status)
     ws = Mock()
@@ -364,8 +452,9 @@ def test_publish_staged_result(
         if source.startswith("gdrive:"):
             Path(dest).write_bytes(b"input")
 
-    def execute(_directory, bundle, result, *, gpu):
+    def execute(_directory, bundle, result, *, gpu, high_mem):
         assert gpu == expected_gpu
+        assert high_mem is expected_high_mem
         with zipfile.ZipFile(bundle) as archive:
             assert json.loads(archive.read("job.json"))["task"] == task
             assert all(not name.endswith((".env", "service_account.json", "rclone.conf"))
@@ -385,7 +474,7 @@ def test_publish_staged_result(
     )
 
     assert result == 0
-    assert f"file={output} runtime={expected_gpu or 'CPU'} elapsed=" in caplog.text
+    assert f"file={output} runtime={runtime} elapsed=" in caplog.text
     assert copies[-1][1] == f"gdrive:video-clip-pipeline/{folder}/{output}"
     updates = {update["range"]: update["values"][0][0] for update in ws.batch_update.call_args.args[0]}
     assert updates["B2"] == result_status
