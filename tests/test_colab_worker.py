@@ -18,21 +18,28 @@ def _sheet_row(status: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("status", "args", "expected"),
+    ("status", "args", "render_gpu", "launch", "preview", "exit_code"),
     [
-        (Status.DOWNLOADED, ["--colab"], False),
-        (Status.AWAITING_RENDER, ["--colab"], True),
-        (Status.TRANSCRIBED, ["--colab"], False),
-        (Status.DOWNLOADED, [], False),
-        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], False),
+        (Status.DOWNLOADED, ["--colab"], None, False, None, 0),
+        (Status.AWAITING_RENDER, ["--colab"], None, True, None, 0),
+        (Status.TRANSCRIBED, ["--colab"], None, False, None, 0),
+        (Status.DOWNLOADED, [], None, False, None, 0),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], None, False, "CPU", 0),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], "T4", False, "T4", 0),
+        (Status.DOWNLOADED, ["--colab", "--dry-run"], "cpu", False, None, 0),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], "invalid-gpu", False, None, 1),
     ],
 )
-def test_poll_launch_gate(tmp_path, monkeypatch, capsys, status, args, expected):
+def test_poll_launch_gate(tmp_path, monkeypatch, capsys, caplog, status, args, render_gpu, launch, preview, exit_code):
     flock = Mock()
     monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(flock=flock, LOCK_EX=1, LOCK_NB=2, LOCK_UN=4))
     monkeypatch.setenv("SPREADSHEET_ID", "test")
     monkeypatch.setenv("SERVICE_ACCOUNT_JSON", "unused")
     monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
+    if render_gpu is None:
+        monkeypatch.delenv("COLAB_RENDER_GPU", raising=False)
+    else:
+        monkeypatch.setenv("COLAB_RENDER_GPU", render_gpu)
     monkeypatch.setattr(pi_worker.os.path, "ismount", lambda _: True)
     ws = Mock()
     ws.get_all_values.return_value = [["header"], _sheet_row(status)]
@@ -42,12 +49,17 @@ def test_poll_launch_gate(tmp_path, monkeypatch, capsys, status, args, expected)
     cleanup = Mock()
     monkeypatch.setattr(pi_worker.Colab, "stop_pending", cleanup)
 
-    assert pi_worker.main(args, base_dir=tmp_path) == 0
+    assert pi_worker.main(args, base_dir=tmp_path) == exit_code
 
-    assert process_row.called == expected
+    assert process_row.called == launch
     assert cleanup.called == ("--colab" in args and "--dry-run" not in args)
-    if "--dry-run" in args:
-        assert "Colab T4" in capsys.readouterr().out
+    stdout = capsys.readouterr().out
+    if preview is not None:
+        assert f"[DRY-RUN] Colab {preview}:" in stdout
+    if exit_code:
+        assert not stdout
+        assert "COLAB_RENDER_GPU" in caplog.text
+        assert render_gpu not in caplog.text
     ws.batch_update.assert_not_called()
 
 
@@ -63,8 +75,15 @@ def test_poll_does_not_touch_colab_when_lock_is_held(tmp_path, monkeypatch):
     colab.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("execute_options", "new_options"),
+    [({}, []), ({"gpu": "T4"}, ["--gpu", "T4"])],
+    ids=["cpu", "t4"],
+)
 @pytest.mark.parametrize("fail_upload", [False, True])
-def test_colab_session_released_after_execution_or_failure(tmp_path, monkeypatch, fail_upload):
+def test_colab_session_released_after_execution_or_failure(
+    tmp_path, monkeypatch, fail_upload, execute_options, new_options,
+):
     worker = colab_worker.Colab(tmp_path)
     input_file = tmp_path / "input.zip"
     input_file.write_bytes(b"input")
@@ -76,6 +95,9 @@ def test_colab_session_released_after_execution_or_failure(tmp_path, monkeypatch
         operations.append(operation)
         assert worker.marker.is_file()
         assert "GOOGLE_APPLICATION_CREDENTIALS" not in kwargs["env"]
+        if operation == "new":
+            session = worker.marker.read_text(encoding="ascii")
+            assert args[len(worker.command):] == ["new", "-s", session, *new_options]
         if operation == "upload" and fail_upload:
             return subprocess.CompletedProcess(args, 1, "", "sensitive value")
         if operation == "upload":
@@ -89,13 +111,38 @@ def test_colab_session_released_after_execution_or_failure(tmp_path, monkeypatch
     monkeypatch.setattr(colab_worker, "_run", run)
     if fail_upload:
         with pytest.raises(RuntimeError, match=r"^Colab upload .*exit=1"):
-            worker.execute(tmp_path, input_file, output_file)
+            worker.execute(tmp_path, input_file, output_file, **execute_options)
         assert operations == ["new", "upload", "stop"]
     else:
-        worker.execute(tmp_path, input_file, output_file)
+        worker.execute(tmp_path, input_file, output_file, **execute_options)
         assert output_file.read_bytes() == b"out"
         assert operations == ["new", "upload", "exec", "download", "download", "stop"]
     assert not worker.marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None), ("", None), ("cpu", None), ("CPU", None), ("none", None), (" NoNe ", None),
+        ("t4", "T4"), ("L4", "L4"), ("g4", "G4"), ("a100", "A100"), ("h100", "H100"),
+    ],
+)
+def test_resolve_render_gpu(monkeypatch, value, expected):
+    if value is None:
+        monkeypatch.delenv("COLAB_RENDER_GPU", raising=False)
+    else:
+        monkeypatch.setenv("COLAB_RENDER_GPU", value)
+
+    assert colab_worker.resolve_render_gpu() == expected
+
+
+def test_resolve_render_gpu_rejects_invalid_value(monkeypatch):
+    monkeypatch.setenv("COLAB_RENDER_GPU", "invalid-gpu")
+
+    with pytest.raises(ValueError, match="COLAB_RENDER_GPU") as error:
+        colab_worker.resolve_render_gpu()
+
+    assert "invalid-gpu" not in str(error.value)
 
 
 def test_stop_failure_keeps_session_for_next_poll(tmp_path, monkeypatch):
@@ -259,6 +306,7 @@ def test_colab_run_reports_only_allowlisted_details(tmp_path, monkeypatch, opera
 
 
 def test_render_config_import_error_is_recorded_without_raw_exception(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("COLAB_RENDER_GPU", raising=False)
     cells = _sheet_row(Status.AWAITING_RENDER)
     ws = Mock()
     ws.row_values.return_value = cells
@@ -281,13 +329,21 @@ def test_render_config_import_error_is_recorded_without_raw_exception(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    ("status", "result_status", "output", "folder", "task"),
+    ("status", "result_status", "output", "folder", "task", "render_gpu", "expected_gpu"),
     [
-        (Status.DOWNLOADED, Status.TRANSCRIBED, "test_001.srt", "02_srt", "transcribe"),
-        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output", "render"),
+        (Status.DOWNLOADED, Status.TRANSCRIBED, "test_001.srt", "02_srt", "transcribe", "cpu", "T4"),
+        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output", "render", None, None),
+        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output", "render", "T4", "T4"),
     ],
 )
-def test_publish_staged_result(tmp_path, monkeypatch, status, result_status, output, folder, task):
+def test_publish_staged_result(
+    tmp_path, monkeypatch, caplog, status, result_status, output, folder, task, render_gpu, expected_gpu,
+):
+    if render_gpu is None:
+        monkeypatch.delenv("COLAB_RENDER_GPU", raising=False)
+    else:
+        monkeypatch.setenv("COLAB_RENDER_GPU", render_gpu)
+    caplog.set_level("INFO", logger=colab_worker.__name__)
     cells = _sheet_row(status)
     ws = Mock()
     ws.row_values.return_value = cells
@@ -308,7 +364,8 @@ def test_publish_staged_result(tmp_path, monkeypatch, status, result_status, out
         if source.startswith("gdrive:"):
             Path(dest).write_bytes(b"input")
 
-    def execute(_directory, bundle, result):
+    def execute(_directory, bundle, result, *, gpu):
+        assert gpu == expected_gpu
         with zipfile.ZipFile(bundle) as archive:
             assert json.loads(archive.read("job.json"))["task"] == task
             assert all(not name.endswith((".env", "service_account.json", "rclone.conf"))
@@ -328,6 +385,7 @@ def test_publish_staged_result(tmp_path, monkeypatch, status, result_status, out
     )
 
     assert result == 0
+    assert f"file={output} runtime={expected_gpu or 'CPU'} elapsed=" in caplog.text
     assert copies[-1][1] == f"gdrive:video-clip-pipeline/{folder}/{output}"
     updates = {update["range"]: update["values"][0][0] for update in ws.batch_update.call_args.args[0]}
     assert updates["B2"] == result_status

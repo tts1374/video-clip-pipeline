@@ -24,6 +24,7 @@ from clip_pipeline.transcribe import build_initial_prompt
 
 logger = logging.getLogger(__name__)
 COLAB_STATUSES = frozenset({Status.AWAITING_RENDER})
+RENDER_GPU_VARIANTS = ("T4", "L4", "G4", "A100", "H100")
 JOB_TIMEOUT = 45 * 60
 TRANSFER_TIMEOUT = 10 * 60
 STOP_TIMEOUT = 90
@@ -34,6 +35,20 @@ COLAB_ERROR_REASONS = (
     (r"\bKernel [^\r\n]*\bbefore the code finished\b", "Kernel stopped before the code finished"),
     (r"\bTooManyAssignments\b", "TooManyAssignments"),
 )
+
+
+def resolve_render_gpu() -> str | None:
+    gpu = os.environ.get("COLAB_RENDER_GPU", "").strip().upper()
+    if gpu in {"", "NONE", "CPU"}:
+        return None
+    if gpu in RENDER_GPU_VARIANTS:
+        return gpu
+    allowed = ", ".join(RENDER_GPU_VARIANTS)
+    raise ValueError(f"COLAB_RENDER_GPU は CPU、none、または {allowed} を指定してください")
+
+
+def runtime_label(gpu: str | None) -> str:
+    return "CPU" if gpu is None else gpu
 
 
 def _run(
@@ -100,7 +115,7 @@ class Colab:
         self.marker.unlink()
         logger.info("Colab ランタイム解放確認: %s", name)
 
-    def execute(self, directory: Path, bundle: Path, output: Path) -> None:
+    def execute(self, directory: Path, bundle: Path, output: Path, *, gpu: str | None = None) -> None:
         name = f"video-clip-pi-{uuid.uuid4().hex[:12]}"
         deadline = time.monotonic() + JOB_TIMEOUT
 
@@ -115,8 +130,11 @@ class Colab:
             marker.write(name)
         job_succeeded = False
         try:
-            logger.info("Colab T4 ランタイムを起動: %s", name)
-            run("new", "--gpu", "T4", timeout=300)
+            logger.info("Colab %s ランタイムを起動: %s", runtime_label(gpu), name)
+            if gpu is None:
+                run("new", timeout=300)
+            else:
+                run("new", "--gpu", gpu, timeout=300)
             for part in split_parts(bundle, directory, "input"):
                 run("upload", str(part), f"content/{part.name}", timeout=120)
                 part.unlink()
@@ -177,6 +195,7 @@ def process_row(
 ) -> int:
     transcribe = row.status == Status.DOWNLOADED
     try:
+        gpu = "T4" if transcribe else resolve_render_gpu()
         clip_id = _basename(row.clip_id)
         raw_source = _drive_file(raw_remote, "01_raw", row.raw_file)
         config = worker_dir / "config/mask_presets.yaml"
@@ -229,7 +248,9 @@ def process_row(
                                 archive.write(font, f"fonts/{font.name}")
             raw.unlink()
             result = directory / "result"
-            colab.execute(directory, bundle, result)
+            started = time.monotonic()
+            colab.execute(directory, bundle, result, gpu=gpu)
+            elapsed = time.monotonic() - started
             if not transcribe and result.stat().st_size == 0:
                 raise ValueError("焼き込み出力が空です")
             if QueueRow.from_sheet_row(row.row_idx, ws.row_values(row.row_idx)) != row:
@@ -249,5 +270,6 @@ def process_row(
         srt_file=output if transcribe else None, out_file=None if transcribe else output,
         updated_at=now_jst_str(), error_detail="",
     )
-    logger.info("Colab ジョブ完了: row=%d file=%s", row.row_idx, output)
+    logger.info("Colab ジョブ完了: row=%d file=%s runtime=%s elapsed=%.1fs",
+                row.row_idx, output, runtime_label(gpu), elapsed)
     return 0

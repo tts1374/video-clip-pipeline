@@ -13,7 +13,7 @@ YouTube 切り抜き動画の取得・文字起こし・字幕校正・焼き込
    - 外付け USB メモリ（`/mnt/usb_work/work`）で一時処理し、`rclone move` で `01_raw/{clip_id}_raw.mp4` と `02_srt/{clip_id}_audio.mp3` へ転送後ローカル自動削除
 3. **文字起こし・一次校正・焼き込み**
    - Gemini 定期タスクは `DL完了` の行を対象に、Drive 上の `02_srt/{clip_id}_audio.mp3` と `用語辞書` から字幕ドラフトを作成します。ドラフトの確認と承認後に `{clip_id}_checked.srt` を保存し、字幕ファイル名をシートに記入して `焼き込み待ち` に更新します。
-   - 焼き込みは Pi のタイマーから Colab T4 を起動し、`焼き込み待ち` のジョブを処理
+   - 焼き込みは Pi のタイマーから Colab を起動し、標準で CPU ランタイムを使って `焼き込み待ち` のジョブを処理
    - 開発・検証・フォールバック用のローカル GPU CLI（RTX 4060 Ti 8GB 対応）: `clip-gpu` / `clip-transcribe` / `clip-render`
    - 現行 Colab ノートブック（フォールバック用）: `colab/clip_pipeline_prod.ipynb`
    - 共通ロジック: `src/clip_pipeline/{schema,sheets,presets,srt,ass,render,runtime,transcribe,render_cli,mask_preview,cli}.py`
@@ -107,7 +107,7 @@ bash systemd/install_systemd.sh
 
 インストーラーは実行ユーザー（`sudo` 経由なら呼び出し元）のアカウントと主グループ、`systemd/` の親ディレクトリでサービス定義を生成します。変更する場合は `PI_USER`、`PI_GROUP`、`WORKER_DIR` を環境変数で指定します。`.env`、`service_account.json`、`deploy/.env.deploy` は Git の除外対象です。
 
-### Pi の Colab T4 ワーカー
+### Pi の Colab ワーカー
 
 Pi の `.venv` に `google-colab-cli==0.8.1` を導入し、タイマーと同じユーザーで Colab の計算ユニットを持つ Google アカウントを承認します。`gcloud` の場所は Pi のインストール先に合わせます。表示された URL を手元のブラウザで開き、発行されたコードを端末に直接入力します。
 
@@ -125,7 +125,7 @@ umask 077
 
 既存のタイマーで有効にするには、Pi の作業ディレクトリで `touch colab.enabled` を実行します。有効化前の単発実行は `.venv/bin/python poll_worker.py --colab` で行います。自動起動は `colab.enabled` を削除すると停止します。
 
-- ポーリングはシートの行順で一回につき一件を処理します。`焼き込み待ち` を選んだときだけ T4 を割り当てます（`DL完了` の文字起こし・一次校正は `02_srt/{clip_id}_audio.mp3` を使って Gemini 定期タスクが担当します）。Pi のファイルロックを取得できなかった場合はスキップします。
+- ポーリングはシートの行順で一回につき一件を処理します。`焼き込み待ち` には標準で CPU ランタイムを割り当てます。GPU が必要な場合は Pi の `.env` で `COLAB_RENDER_GPU=T4` を設定できます。`DL完了` の文字起こし・一次校正は `02_srt/{clip_id}_audio.mp3` を使って Gemini 定期タスクが担当します。Pi のファイルロックを取得できなかった場合はスキップします。
 - Pi が rclone と Sheets を使い、Colab にはコードと素材・字幕を一時転送します。rclone の素材フォルダーと同じ階層にある `02_srt` と `03_output` に成果物を保存してから、シートを更新します。
-- 文字起こしは CUDA 12 の cuBLAS と cuDNN を導入し、焼き込みは同梱フォント（`fonts/*.ttf`）＋ ASS 変換と FFmpeg の `libx264`（NVENC 利用可能時は `h264_nvenc`）を使います。どちらも既存の CLI と同じ処理を実行します。
+- 字幕焼き込みは同梱フォント（`fonts/*.ttf`）と ASS 変換を使います。Colab 標準の FFmpeg では `libx264` でエンコードするため、CPU ランタイムを使うと T4 の計算ユニットを節約できます。T4 でエンコードが速くなるのは、NVENC 対応のカスタム FFmpeg を導入して `h264_nvenc` を利用できる場合です。
 - 処理・転送後にランタイムを解放します。異常終了で残ったセッションは次のポーリングで先に解放を試みます。処理失敗時はシートのエラー詳細を確認し、原因を解消して元の待機ステータスに戻すと再実行します。

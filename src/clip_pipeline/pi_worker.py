@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from clip_pipeline.colab_worker import COLAB_STATUSES, Colab, process_row
+from clip_pipeline.colab_worker import COLAB_STATUSES, Colab, process_row, resolve_render_gpu, runtime_label
 from clip_pipeline.schema import (
     QUEUE_SHEET_NAME,
     QueueRow,
@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
         action="store_true",
         help="対象行と実行予定を表示します。シート更新・DL・Colab 起動は行いません",
     )
-    parser.add_argument("--colab", action="store_true", help="Colab T4 で焼き込み待ちジョブも処理します")
+    parser.add_argument("--colab", action="store_true", help="Colab で焼き込み待ちジョブも処理します")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -218,6 +218,13 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
 
     try:
         colab_enabled = args.colab or (worker_dir / "colab.enabled").is_file()
+        render_gpu = None
+        if colab_enabled and args.dry_run:
+            try:
+                render_gpu = resolve_render_gpu()
+            except ValueError as exc:
+                logger.error("%s", exc)
+                return 1
         colab = Colab(worker_dir) if colab_enabled else None
         if colab is not None and not args.dry_run:
             try:
@@ -250,9 +257,11 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
             return 0
         if colab is not None and row.status in COLAB_STATUSES:
             if args.dry_run:
-                action = "文字起こし" if row.status == Status.DOWNLOADED else "字幕焼き込み"
+                transcribe = row.status == Status.DOWNLOADED
+                gpu = "T4" if transcribe else render_gpu
+                action = "文字起こし" if transcribe else "字幕焼き込み"
                 print(f"[DRY-RUN] row={row.row_idx} clip_id={row.clip_id} status={row.status}")
-                print(f"[DRY-RUN] Colab T4: {action}、Drive に保存、ランタイム解放")
+                print(f"[DRY-RUN] Colab {runtime_label(gpu)}: {action}、Drive に保存、ランタイム解放")
                 return 0
             return process_row(colab, spreadsheet, ws, row, work_dir=work_dir,
                                worker_dir=worker_dir, raw_remote=rclone_remote)
