@@ -1,6 +1,8 @@
+from pathlib import Path
+
 import pytest
 
-from clip_pipeline.presets import load_render_config
+from clip_pipeline.presets import default_render_config, load_render_config
 from clip_pipeline.render import build_render_command, escape_ffmpeg_filter_path
 from clip_pipeline.srt import format_srt_time, segments_to_srt
 
@@ -17,11 +19,57 @@ def test_format_srt_time_and_segments() -> None:
 
 def test_load_render_config_from_repo_yaml() -> None:
     cfg = load_render_config()
+    assert cfg == default_render_config()
     assert cfg.mask_presets["なし"] is None
     assert cfg.mask_presets["IIDX"] == (1636, 36, 284, 664)
     assert "DDR" in cfg.mask_presets
     assert cfg.aspects["16:9"].tag == "16x9"
     assert cfg.aspects["9:16"].scale_width == 1080
+    assert cfg.resolved_fonts_dir() == Path(__file__).resolve().parents[1] / "fonts"
+
+
+def test_load_legacy_config(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.yaml"
+    path.write_text(
+        "subtitles:\n"
+        "  font_name: Legacy Font\n"
+        "  font_name_windows: Legacy Windows Font\n"
+        '  primary_colour: "&H00010203"\n'
+        "  outline: 2\n"
+        "  aspects:\n"
+        '    "9:16": {tag: "old", font_size: 14, margin_v: 60}\n',
+        encoding="utf-8",
+    )
+    cfg = load_render_config(path)
+    assert cfg.resolved_font_name("linux") == "Legacy Font"
+    assert cfg.resolved_font_name("win32") == "Legacy Windows Font"
+    assert cfg.styles["default"].font_name == "Legacy Font"
+    assert cfg.styles["default"].primary_colour == "&H00010203"
+    assert cfg.styles["default"].outline == 2
+    assert cfg.styles["shout"] == default_render_config().styles["shout"]
+    assert cfg.aspects["9:16"].font_size == 14
+    assert (cfg.aspects["9:16"].play_res_x, cfg.aspects["9:16"].play_res_y) == (1080, 1920)
+    assert cfg.resolved_fonts_dir() == default_render_config().resolved_fonts_dir()
+
+
+@pytest.mark.parametrize("config_dir", ["", "config"])
+def test_resolve_relative_fonts_dir_and_style_overrides(tmp_path: Path, config_dir: str) -> None:
+    path = tmp_path / config_dir / "custom.yaml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        "subtitles:\n"
+        "  fonts_dir: custom-fonts\n"
+        "  normalize_punctuation: false\n"
+        "  styles:\n"
+        "    shout: {tags: [loud], outline: 10}\n",
+        encoding="utf-8",
+    )
+    cfg = load_render_config(path)
+    assert cfg.resolved_fonts_dir() == tmp_path / "custom-fonts"
+    assert cfg.normalize_punctuation is False
+    assert cfg.styles["shout"].tags == ("loud",)
+    assert cfg.styles["shout"].outline == 10
+    assert cfg.styles["shout"].font_name == "Dela Gothic One"
 
 
 def test_escape_ffmpeg_filter_path_windows() -> None:
@@ -43,7 +91,8 @@ def test_build_render_command_16x9_no_mask() -> None:
     assert out_name == "test_001_final_16x9.mp4"
     assert "-vf" in cmd
     assert "-filter_complex" not in cmd
-    assert "FontSize=20,MarginV=24" in cmd[cmd.index("-vf") + 1]
+    assert cmd[cmd.index("-vf") + 1].startswith("subtitles='/tmp/sub.srt':force_style='")
+    assert "FontSize=74,MarginV=54" in cmd[cmd.index("-vf") + 1]
 
 
 def test_build_render_command_9x16_with_iidx_mask() -> None:
@@ -62,7 +111,22 @@ def test_build_render_command_9x16_with_iidx_mask() -> None:
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "crop=284:664:1636:36,boxblur=20:5" in fc
     assert "scale=1080:1920" in fc
-    assert "FontSize=14,MarginV=60" in fc
+    assert "FontSize=62,MarginV=260" in fc
+
+
+@pytest.mark.parametrize(("filename", "expected"), [
+    ("sub.ASS", r"ass='C\:/tmp/sub.ASS'"),
+    ("sub.srt", r"subtitles='C\:/tmp/sub.srt':force_style='"),
+])
+def test_build_render_command_with_fonts_dir(filename: str, expected: str) -> None:
+    _, cmd = build_render_command(
+        clip_id="sample", raw_path="raw.mp4", srt_path=rf"C:\tmp\{filename}", out_dir="out",
+        fonts_dir=r"C:\subtitle fonts",
+    )
+    vf = cmd[cmd.index("-vf") + 1]
+    assert vf.startswith(expected)
+    assert vf.endswith(r":fontsdir='C\:/subtitle fonts'")
+    assert ("force_style=" in vf) == (filename == "sub.srt")
 
 
 def test_build_render_command_rejects_invalid_inputs() -> None:

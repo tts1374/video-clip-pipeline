@@ -80,12 +80,17 @@ foreach ($Source in $FilesToCopy.Keys) {
     if ($LASTEXITCODE -ne 0) { throw "scp failed for $Source" }
 }
 
-Write-Host "=== 2. Normalizing files, syncing dependencies & checking Python on Pi ==="
+Write-Host "=== 2. Syncing fonts, normalizing files, syncing dependencies & checking Python on Pi ==="
+& ssh @SshBase -- $PiHost "mkdir -p -- $RemoteDirShell/fonts"
+if ($LASTEXITCODE -ne 0) { throw "Remote fonts mkdir failed" }
+& scp @SshBase -- (Join-Path $RepoRoot "fonts\*.ttf") "$RemoteTarget/fonts/"
+if ($LASTEXITCODE -ne 0) { throw "scp failed for fonts\*.ttf" }
+
 $RemoteFix = @"
 set -euo pipefail
 cd -- $RemoteDirShell
 chmod 755 poll_worker.py systemd/install_systemd.sh
-chmod 644 systemd/video-clip-worker.service systemd/video-clip-worker.timer config/mask_presets.yaml
+chmod 644 systemd/video-clip-worker.service systemd/video-clip-worker.timer config/mask_presets.yaml fonts/*.ttf
 .venv/bin/python - << 'PY'
 import subprocess
 import sys

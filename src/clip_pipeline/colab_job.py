@@ -142,8 +142,13 @@ def run_job() -> None:
             "--model", job["model"], f"--prompt={job['prompt']}",
         ]
     else:
-        subprocess.run(["apt-get", "-qq", "update"], check=True)
-        subprocess.run(["apt-get", "-qq", "install", "-y", "fonts-noto-cjk"], check=True)
+        fonts_dir = CONTENT / "fonts"
+        has_fonts = fonts_dir.is_dir() and any(
+            font.is_file() and font.suffix.lower() in {".ttf", ".otf"} for font in fonts_dir.iterdir()
+        )
+        if not has_fonts:
+            subprocess.run(["apt-get", "-qq", "update"], check=True)
+            subprocess.run(["apt-get", "-qq", "install", "-y", "fonts-noto-cjk"], check=True)
         codec = _render_codec()
         print(f"CLIP_JOB_CODEC {codec}", flush=True)
         output = CONTENT / "render" / job["output"]
@@ -154,6 +159,8 @@ def run_job() -> None:
             f"--clip-id={job['clip_id']}", "--aspect", job["aspect"], f"--mask={job['mask']}",
             "--codec", codec,
         ]
+        if has_fonts:
+            command.extend(["--fonts-dir", str(fonts_dir)])
 
     print("CLIP_JOB_STAGE processing", flush=True)
     _run_processing([sys.executable, "-m", *command], env)

@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from clip_pipeline.ass import convert_srt_file_to_ass
 from clip_pipeline.presets import RenderConfig, load_render_config
 from clip_pipeline.render import build_render_command
 from clip_pipeline.runtime import (
@@ -62,6 +63,8 @@ def render_clip(
     preset: str | None = None,
     crf: int = 20,
     dry_run: bool = False,
+    fonts_dir: Path | None = None,
+    normalize_punctuation: bool | None = None,
 ) -> tuple[str, Path, list[str]]:
     if not raw_path.is_file():
         raise FileNotFoundError(f"素材ファイルが見つかりません: {raw_path}")
@@ -69,12 +72,17 @@ def render_clip(
         raise FileNotFoundError(f"字幕ファイルが見つかりません: {srt_path}")
 
     resolved_preset = preset or default_preset_for_codec(video_codec)
+    if fonts_dir is None:
+        configured_fonts = config.resolved_fonts_dir()
+        if configured_fonts.is_dir():
+            fonts_dir = configured_fonts
+    is_ass = srt_path.suffix.lower() == ".ass"
 
     if dry_run:
         out_name, cmd = build_render_command(
             clip_id=clip_id,
             raw_path=raw_path,
-            srt_path=srt_path,
+            srt_path=srt_path if is_ass else srt_path.with_suffix(".ass"),
             out_dir=out_dir,
             aspect=aspect,
             mask_key=mask_key,
@@ -82,20 +90,26 @@ def render_clip(
             video_codec=video_codec,
             preset=resolved_preset,
             crf=crf,
+            fonts_dir=fonts_dir,
         )
         return out_name, out_dir / out_name, cmd
 
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="clip_render_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
-        # Copy SRT to an ASCII temp path to avoid libass escaping / Drive path issues
-        tmp_srt = tmp_dir / "sub.srt"
-        shutil.copyfile(srt_path, tmp_srt)
+        tmp_ass = tmp_dir / "sub.ass"
+        if is_ass:
+            shutil.copyfile(srt_path, tmp_ass)
+        else:
+            convert_srt_file_to_ass(
+                srt_path, tmp_ass, config=config, aspect=aspect,
+                normalize_punctuation=normalize_punctuation,
+            )
 
         out_name, cmd = build_render_command(
             clip_id=clip_id,
             raw_path=raw_path,
-            srt_path=tmp_srt,
+            srt_path=tmp_ass,
             out_dir=tmp_dir,
             aspect=aspect,
             mask_key=mask_key,
@@ -103,6 +117,7 @@ def render_clip(
             video_codec=video_codec,
             preset=resolved_preset,
             crf=crf,
+            fonts_dir=fonts_dir,
         )
         logger.info("FFmpeg 実行: %s", format_cmd(cmd))
         res = subprocess.run(
@@ -138,6 +153,8 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--preset", default=None, help="エンコードプリセット (既定: nvenc=p4 / libx264=fast)")
     parser.add_argument("--crf", type=int, default=None, help="品質値 CRF/CQ (既定: RENDER_CRF または 20)")
     parser.add_argument("--font-name", default=None, help="字幕フォント名を明示上書き")
+    parser.add_argument("--fonts-dir", type=Path, default=None, help="字幕フォントファイルのディレクトリ")
+    parser.add_argument("--no-normalize-punctuation", action="store_true", help="SRT 字幕の句読点を保持する")
     parser.add_argument("--clip-id", action="append", default=None, help="処理対象の clip_id を絞り込む（複数指定可）")
     parser.add_argument(
         "--force",
@@ -146,7 +163,7 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--dry-run", action="store_true", help="対象行と FFmpeg コマンドを表示するだけで実行しない")
     parser.add_argument("--input", type=Path, default=None, help="単発ローカル動画ファイル（指定時はシート接続しない）")
-    parser.add_argument("--srt", type=Path, default=None, help="--input 使用時の SRT ファイルパス")
+    parser.add_argument("--srt", type=Path, default=None, help="--input 使用時の SRT / ASS ファイルパス")
     parser.add_argument("--out-dir", type=Path, default=None, help="--input 使用時の出力ディレクトリ")
     parser.add_argument("--aspect", default="16:9", help="--input 使用時の出力比率 (16:9 / 9:16)")
     parser.add_argument("--mask", default="なし", help="--input 使用時のマスクプリセット名 (なし / IIDX 等)")
@@ -189,6 +206,8 @@ def run_render(args: argparse.Namespace) -> int:
             preset=preset,
             crf=crf,
             dry_run=args.dry_run,
+            fonts_dir=args.fonts_dir,
+            normalize_punctuation=False if args.no_normalize_punctuation else None,
         )
         if args.dry_run:
             print(f"[DRY-RUN] 単発焼き込み: {final_path}")
@@ -263,6 +282,8 @@ def run_render(args: argparse.Namespace) -> int:
                 preset=preset,
                 crf=crf,
                 dry_run=args.dry_run,
+                fonts_dir=args.fonts_dir,
+                normalize_punctuation=False if args.no_normalize_punctuation else None,
             )
 
             if args.dry_run:

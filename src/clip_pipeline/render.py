@@ -8,11 +8,12 @@ from clip_pipeline.presets import RenderConfig, default_render_config
 
 
 def escape_ffmpeg_filter_path(path: str | Path) -> str:
-    """Escape a filesystem path for FFmpeg's subtitles filter (Linux and Windows)."""
+    """Escape a path inside single quotes in an FFmpeg filtergraph."""
     normalized = str(path).replace("\\", "/")
+    # An apostrophe needs escaping in both the filtergraph and the filter option.
     return (
         normalized.replace(":", r"\:")
-        .replace("'", r"\'")
+        .replace("'", r"\'\''")
         .replace("[", r"\[")
         .replace("]", r"\]")
     )
@@ -30,6 +31,7 @@ def build_render_command(
     video_codec: str = "libx264",
     preset: str = "fast",
     crf: int = 20,
+    fonts_dir: str | Path | None = None,
 ) -> tuple[str, list[str]]:
     cfg = config or default_render_config()
 
@@ -47,22 +49,27 @@ def build_render_command(
         )
     mask_rect = cfg.mask_presets[resolved_mask_key]
 
-    escaped_srt = escape_ffmpeg_filter_path(srt_path)
-    force_style = (
-        f"{cfg.base_subtitle_style},"
-        f"FontSize={aspect_cfg.font_size},"
-        f"MarginV={aspect_cfg.margin_v}"
-    )
+    escaped_subtitles = escape_ffmpeg_filter_path(srt_path)
+    if Path(srt_path).suffix.lower() == ".ass":
+        subtitle_filter = f"ass='{escaped_subtitles}'"
+    else:
+        force_style = (
+            f"{cfg.base_subtitle_style},"
+            f"FontSize={aspect_cfg.font_size},"
+            f"MarginV={aspect_cfg.margin_v}"
+        )
+        subtitle_filter = f"subtitles='{escaped_subtitles}':force_style='{force_style}'"
+    if fonts_dir is not None:
+        subtitle_filter += f":fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'"
 
     if aspect_key == "16:9":
-        post_chain = f"subtitles='{escaped_srt}':force_style='{force_style}'"
+        post_chain = subtitle_filter
     elif aspect_key == "9:16":
         sw = aspect_cfg.scale_width or 1080
         sh = aspect_cfg.scale_height or 1920
         post_chain = (
             "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)/2':y='(ih-oh)/2',"
-            f"scale={sw}:{sh},"
-            f"subtitles='{escaped_srt}':force_style='{force_style}'"
+            f"scale={sw}:{sh},{subtitle_filter}"
         )
     else:
         raise ValueError(f"未対応の出力比率です: {aspect_key}")

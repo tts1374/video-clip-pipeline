@@ -8,10 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from clip_pipeline import cli, render_cli
 from clip_pipeline import transcribe as transcribe_mod
 from clip_pipeline.mask_preview import parse_rect
 from clip_pipeline.presets import load_render_config
-from clip_pipeline.render import build_render_command
+from clip_pipeline.render import build_render_command, escape_ffmpeg_filter_path
 from clip_pipeline.render_cli import render_clip, select_render_rows
 from clip_pipeline.runtime import (
     LocalSettings,
@@ -79,11 +80,13 @@ def test_build_render_command_nvenc_uses_vbr_cq() -> None:
 
 def test_render_config_platform_font_resolution() -> None:
     cfg = load_render_config()
-    assert cfg.resolved_font_name("linux") == "Noto Sans CJK JP"
-    assert cfg.resolved_font_name("win32") == "Noto Sans CJK JP"
+    assert cfg.resolved_font_name("linux") == "Rounded Mplus 1c ExtraBold"
+    assert cfg.resolved_font_name("win32") == "Rounded Mplus 1c ExtraBold"
     overridden = cfg.with_font_name("Meiryo")
     assert overridden.resolved_font_name("linux") == "Meiryo"
     assert overridden.resolved_font_name("win32") == "Meiryo"
+    assert all(style.font_name == "Meiryo" for style in overridden.styles.values())
+    assert overridden.base_subtitle_style.startswith("FontName=Meiryo,")
 
 
 def test_find_nvidia_dll_directories(tmp_path: Path) -> None:
@@ -305,7 +308,79 @@ def test_render_clip_dry_run_and_validation(tmp_path: Path) -> None:
     )
     assert out_name == "clip1_final_9x16.mp4"
     assert final_path == tmp_path / "out" / "clip1_final_9x16.mp4"
-    assert "-filter_complex" in cmd
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert f"ass='{escape_ffmpeg_filter_path(srt.with_suffix('.ass'))}'" in fc
+    assert f"fontsdir='{escape_ffmpeg_filter_path(cfg.resolved_fonts_dir())}'" in fc
+    assert not srt.with_suffix(".ass").exists()
+
+
+@pytest.mark.parametrize("extension", [".srt", ".ASS"])
+def test_render_clip_stages_ass_and_uses_explicit_fonts(tmp_path, monkeypatch, extension):
+    raw = tmp_path / "raw.mp4"
+    subtitles = tmp_path / f"clip{extension}"
+    fonts_dir = tmp_path / "custom fonts"
+    fonts_dir.mkdir()
+    raw.write_bytes(b"mp4")
+    source_text = (
+        "1\n00:00:00,000 --> 00:00:01,000\n[叫び] そのまま、句読点。"
+        if extension == ".srt" else "[Script Info]\nScriptType: v4.00+\n"
+    )
+    subtitles.write_text(source_text, encoding="utf-8")
+
+    def ffmpeg(cmd, **kwargs):
+        temp_output = Path(cmd[-1])
+        temp_ass = temp_output.with_name("sub.ass")
+        staged_text = temp_ass.read_text(encoding="utf-8")
+        if extension == ".srt":
+            assert "PlayResY: 1920" in staged_text
+            assert ",Shout,,0,0,0,,そのまま、句読点。" in staged_text
+        else:
+            assert staged_text == source_text
+        assert cmd[cmd.index("-vf") + 1].endswith(
+            f"ass='{escape_ffmpeg_filter_path(temp_ass)}':fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'"
+        )
+        temp_output.write_bytes(b"rendered")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(render_cli.subprocess, "run", ffmpeg)
+    name, output, _ = render_clip(
+        clip_id="clip", raw_path=raw, srt_path=subtitles, out_dir=tmp_path / "out", aspect="9:16",
+        config=load_render_config(), fonts_dir=fonts_dir, normalize_punctuation=False,
+    )
+    assert output == tmp_path / "out" / name
+    assert output.read_bytes() == b"rendered"
+
+
+def test_render_cli_forwards_font_and_punctuation_flags(tmp_path, monkeypatch):
+    raw = tmp_path / "example.mp4"
+    srt = tmp_path / "example.srt"
+    fonts = tmp_path / "custom fonts"
+    monkeypatch.setattr(render_cli.LocalSettings, "from_env", lambda **_: SimpleNamespace(
+        render_video_codec="libx264", render_preset="fast", render_crf=20, subtitle_font_name=None,
+    ))
+
+    def render(**kwargs):
+        assert kwargs["raw_path"] == raw
+        assert kwargs["srt_path"] == srt
+        assert kwargs["fonts_dir"] == fonts
+        assert kwargs["normalize_punctuation"] is False
+        return "out.mp4", tmp_path / "out.mp4", []
+
+    monkeypatch.setattr(render_cli, "render_clip", render)
+    assert render_cli.main([
+        "--input", str(raw), "--srt", str(srt), "--fonts-dir", str(fonts), "--no-normalize-punctuation",
+    ]) == 0
+
+
+def test_run_command_forwards_render_flags(tmp_path, monkeypatch):
+    def render(args):
+        assert args.fonts_dir == tmp_path
+        assert args.no_normalize_punctuation is True
+        return 0
+
+    monkeypatch.setattr(cli, "run_transcribe", lambda _: 0)
+    monkeypatch.setattr(cli, "run_render", render)
+    assert cli.main(["run", "--fonts-dir", str(tmp_path), "--no-normalize-punctuation"]) == 0
 
 
 def test_parse_rect() -> None:

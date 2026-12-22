@@ -16,19 +16,22 @@ YouTube 切り抜き動画の取得・文字起こし・字幕校正・焼き込
    - 焼き込みは Pi のタイマーから Colab T4 を起動し、`焼き込み待ち` のジョブを処理
    - 開発・検証・フォールバック用のローカル GPU CLI（RTX 4060 Ti 8GB 対応）: `clip-gpu` / `clip-transcribe` / `clip-render`
    - 現行 Colab ノートブック（フォールバック用）: `colab/clip_pipeline_prod.ipynb`
-   - 共通ロジック: `src/clip_pipeline/{schema,sheets,presets,srt,render,runtime,transcribe,render_cli,mask_preview,cli}.py`
+   - 共通ロジック: `src/clip_pipeline/{schema,sheets,presets,srt,ass,render,runtime,transcribe,render_cli,mask_preview,cli}.py`
 
 ## ディレクトリ構成
 
 ```text
 video-clip-pipeline/
 ├── config/
-│   └── mask_presets.yaml          # マスク座標（IIDX/DDR等）と字幕スタイル定義
+│   └── mask_presets.yaml          # マスク座標（IIDX/DDR等）と 4 スタイル字幕定義
+├── fonts/                         # 同梱 Google Fonts (OFL, 4書体 .ttf)
+├── licenses/fonts/                # 同梱フォントの OFL ライセンス文書
 ├── src/clip_pipeline/
 │   ├── schema.py                  # シート列・ステータス定数・バリデーション（単一ソース）
 │   ├── sheets.py                  # gspread 共通ラッパー
 │   ├── presets.py                 # mask_presets.yaml ローダー
 │   ├── srt.py                     # SRT フォーマット生成
+│   ├── ass.py                     # タグ付き SRT → 4 スタイル ASS 変換・句読点正規化
 │   ├── render.py                  # ffmpeg 焼き込み・ぼかし・比率変換コマンド生成
 │   └── pi_worker.py               # Raspberry Pi ポーリングワーカー本体
 ├── pi/
@@ -57,7 +60,7 @@ pytest
 
 ## ローカル GPU CLI（RTX 4060 Ti）での実行
 
-`.env` に `SPREADSHEET_ID` と `SERVICE_ACCOUNT_JSON` を設定します。`PIPELINE_BASE_DIR` は素材と成果物の保存先で、未設定時はホームディレクトリの `video-clip-pipeline` を使います。Windows では `pip install -e ".[gpu]"` により CUDA 12 の cuBLAS / cuDNN DLL も `.venv` 内に導入され、実行時に自動登録されます。字幕フォントを Colab と揃えるには、静的版 `Noto Sans CJK JP`（OTF）をインストールします。
+`.env` に `SPREADSHEET_ID` と `SERVICE_ACCOUNT_JSON` を設定します。`PIPELINE_BASE_DIR` は素材と成果物の保存先で、未設定時はホームディレクトリの `video-clip-pipeline` を使います。Windows では `pip install -e ".[gpu]"` により CUDA 12 の cuBLAS / cuDNN DLL も `.venv` 内に導入され、実行時に自動登録されます。字幕焼き込みはリポジトリ同梱の 4 書体（`fonts/`、OFL）と `ass` フィルタ（`fontsdir` 指定）を使用するため、ローカル・Colab 間で追加フォント導入なしに同一の見た目で出力されます。`.srt` 先頭の `[叫び]` / `[小声]` / `[強調]` タグでスタイルを切り替えられ、タグなしの既存 `.srt` もそのまま利用できます。
 
 ```powershell
 # キューの現状確認
@@ -123,5 +126,5 @@ umask 077
 
 - ポーリングはシートの行順で一回につき一件を処理します。`焼き込み待ち` を選んだときだけ T4 を割り当てます（`DL完了` の文字起こし・一次校正は `02_srt/{clip_id}_audio.mp3` を使って Gemini 定期タスクが担当します）。Pi のファイルロックを取得できなかった場合はスキップします。
 - Pi が rclone と Sheets を使い、Colab にはコードと素材・字幕を一時転送します。rclone の素材フォルダーと同じ階層にある `02_srt` と `03_output` に成果物を保存してから、シートを更新します。
-- 文字起こしは CUDA 12 の cuBLAS と cuDNN を導入し、焼き込みは `fonts-noto-cjk` と FFmpeg の `libx264` を使います。どちらも既存の CLI と同じ処理を実行します。
+- 文字起こしは CUDA 12 の cuBLAS と cuDNN を導入し、焼き込みは同梱フォント（`fonts/*.ttf`）＋ ASS 変換と FFmpeg の `libx264`（NVENC 利用可能時は `h264_nvenc`）を使います。どちらも既存の CLI と同じ処理を実行します。
 - 処理・転送後にランタイムを解放します。異常終了で残ったセッションは次のポーリングで先に解放を試みます。処理失敗時はシートのエラー詳細を確認し、原因を解消して元の待機ステータスに戻すと再実行します。

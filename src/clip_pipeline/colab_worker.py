@@ -222,6 +222,11 @@ def process_row(
                     _copy(srt_source, str(srt), "Drive 字幕取得")
                     archive.write(srt, "sub.srt")
                     archive.write(config, "mask_presets.yaml")
+                    fonts_dir = worker_dir / "fonts"
+                    if fonts_dir.is_dir():
+                        for font in sorted(fonts_dir.iterdir()):
+                            if font.suffix.lower() in {".ttf", ".otf"} and not font.is_symlink() and font.is_file():
+                                archive.write(font, f"fonts/{font.name}")
             raw.unlink()
             result = directory / "result"
             colab.execute(directory, bundle, result)

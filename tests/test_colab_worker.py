@@ -140,12 +140,20 @@ def test_job_failure_reason_survives_cleanup_failure(tmp_path, monkeypatch, capl
     ("probe_result", "codec"),
     [(0, "h264_nvenc"), (1, "libx264"), (subprocess.TimeoutExpired("ffmpeg", 10), "libx264")],
 )
-def test_render_job_selects_codec(tmp_path, monkeypatch, capsys, probe_result, codec):
+@pytest.mark.parametrize("bundled_fonts", [False, True])
+def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys, probe_result, codec, bundled_fonts):
     job = {"task": "render", "clip_id": "clip", "output": "clip.mp4", "aspect": "16:9", "mask": "なし"}
     with zipfile.ZipFile(tmp_path / "input.0", "w") as archive:
         archive.writestr("job.json", json.dumps(job))
+        archive.writestr("fonts/README.txt", "")
+        if bundled_fonts:
+            archive.writestr("fonts/subtitle.ttf", b"font")
+
+    apt_commands = []
 
     def run(args, **kwargs):
+        if args[0] == "apt-get":
+            apt_commands.append(args)
         if args[0] == "ffmpeg":
             assert args[args.index("-c:v") + 1] == "h264_nvenc"
             assert args[args.index("-frames:v") + 1] == "1"
@@ -157,6 +165,10 @@ def test_render_job_selects_codec(tmp_path, monkeypatch, capsys, probe_result, c
 
     def process(command, env):
         assert command[command.index("--codec") + 1] == codec
+        if bundled_fonts:
+            assert command[command.index("--fonts-dir") + 1] == str(tmp_path / "fonts")
+        else:
+            assert "--fonts-dir" not in command
         output = tmp_path / "render" / "clip.mp4"
         output.parent.mkdir()
         output.write_bytes(b"mp4")
@@ -166,6 +178,9 @@ def test_render_job_selects_codec(tmp_path, monkeypatch, capsys, probe_result, c
     monkeypatch.setattr(colab_job, "_run_processing", process)
     colab_job.run_job()
 
+    assert apt_commands == ([] if bundled_fonts else [
+        ["apt-get", "-qq", "update"], ["apt-get", "-qq", "install", "-y", "fonts-noto-cjk"],
+    ])
     assert f"CLIP_JOB_CODEC {codec}" in capsys.readouterr().out.splitlines()
     assert (tmp_path / "output.0").read_bytes() == b"mp4"
     assert json.loads((tmp_path / "result.json").read_text()) == {"size": 3}
@@ -278,6 +293,14 @@ def test_publish_staged_result(tmp_path, monkeypatch, status, result_status, out
     ws.row_values.return_value = cells
     spreadsheet = Mock()
     monkeypatch.setattr(colab_worker, "load_dictionary_terms", lambda _: ["用語"])
+    worker_dir = tmp_path / "worker"
+    (worker_dir / "config").mkdir(parents=True)
+    (worker_dir / "config" / "mask_presets.yaml").write_text("{}", encoding="utf-8")
+    fonts = worker_dir / "fonts"
+    fonts.mkdir()
+    (fonts / "directory.ttf").mkdir()
+    for name in ("subtitle.ttf", "subtitle.otf", "license.txt", ".env", "service_account.json", "rclone.conf"):
+        (fonts / name).write_bytes(b"fixture")
     copies = []
 
     def copy(source, dest, _operation):
@@ -291,13 +314,16 @@ def test_publish_staged_result(tmp_path, monkeypatch, status, result_status, out
             assert all(not name.endswith((".env", "service_account.json", "rclone.conf"))
                        for name in archive.namelist())
             assert ("sub.srt" in archive.namelist()) == (task == "render")
+            font_members = {name for name in archive.namelist() if name.startswith("fonts/")}
+            assert font_members == ({"fonts/subtitle.ttf", "fonts/subtitle.otf"} if task == "render" else set())
+            assert "src/clip_pipeline/ass.py" in archive.namelist()
         result.write_bytes(b"output")
 
     monkeypatch.setattr(colab_worker, "_copy", copy)
     colab = SimpleNamespace(execute=execute)
     result = colab_worker.process_row(
         colab, spreadsheet, ws, QueueRow.from_sheet_row(2, cells),
-        worker_dir=Path(__file__).resolve().parents[1], work_dir=tmp_path,
+        worker_dir=worker_dir, work_dir=tmp_path,
         raw_remote="gdrive:video-clip-pipeline/01_raw/",
     )
 
