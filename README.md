@@ -23,7 +23,8 @@ YouTube 切り抜き動画の取得・文字起こし・字幕校正・焼き込
 ```text
 video-clip-pipeline/
 ├── config/
-│   └── mask_presets.yaml          # マスク座標（IIDX/DDR等）と 4 スタイル字幕定義
+│   ├── mask_presets.yaml          # マスク座標（IIDX/DDR等）と 4 スタイル字幕定義
+│   └── gemini_proofread_rules.md  # Gemini 定期タスク用ルール正本（Drive 直下へ同期）
 ├── fonts/                         # 同梱 Google Fonts (OFL, 4書体 .ttf)
 ├── licenses/fonts/                # 同梱フォントの OFL ライセンス文書
 ├── src/clip_pipeline/
