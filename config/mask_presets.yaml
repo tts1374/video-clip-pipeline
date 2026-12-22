@@ -1,0 +1,30 @@
+# 1920x1080 基準のコメント欄ぼかし矩形座標: [x, y, w, h]
+# ぼかし不要または未実測の場合は null
+mask_presets:
+  "なし": null
+  "IIDX": [1636, 36, 284, 664]
+  "DDR": null
+
+blur:
+  luma_radius: 20
+  luma_power: 5
+
+subtitles:
+  font_name: "Noto Sans CJK JP"
+  primary_colour: "&H00FFFFFF"
+  outline_colour: "&H00000000"
+  border_style: 1
+  outline: 2
+  shadow: 1
+  alignment: 2
+  aspects:
+    "16:9":
+      tag: "16x9"
+      font_size: 20
+      margin_v: 24
+    "9:16":
+      tag: "9x16"
+      font_size: 14
+      margin_v: 60
+      scale_width: 1080
+      scale_height: 1920

@@ -1,0 +1,45 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+deploy/.env.deploy
+!deploy/.env.deploy.example
+service_account.json
+*service_account*.json
+*credentials*.json
+*secret*.json
+rclone.conf
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Runtime & media artifacts
+worker.lock
+*.lock
+*.mp4
+*.mkv
+*.webm
+*.m4a
+*.wav
+*.srt
+*.vtt
+*.part
+*.ytdl
+work/
+tmp/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run YouTube Video Clip Queue Polling Worker every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Unit=video-clip-worker.service
+Persistent=false
+
+[Install]
+WantedBy=timers.target

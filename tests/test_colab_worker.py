@@ -1,0 +1,308 @@
+import json
+import os
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from clip_pipeline import colab_job, colab_worker, pi_worker
+from clip_pipeline.schema import QueueRow, Status
+
+
+def _sheet_row(status: str) -> list[str]:
+    return ["test_001", status, "", "", "", "16:9", "なし", "", "test_001_raw.mp4", "test_001.srt"]
+
+
+@pytest.mark.parametrize(
+    ("status", "args", "expected"),
+    [
+        (Status.DOWNLOADED, ["--colab"], False),
+        (Status.AWAITING_RENDER, ["--colab"], True),
+        (Status.TRANSCRIBED, ["--colab"], False),
+        (Status.DOWNLOADED, [], False),
+        (Status.AWAITING_RENDER, ["--colab", "--dry-run"], False),
+    ],
+)
+def test_poll_launch_gate(tmp_path, monkeypatch, capsys, status, args, expected):
+    flock = Mock()
+    monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(flock=flock, LOCK_EX=1, LOCK_NB=2, LOCK_UN=4))
+    monkeypatch.setenv("SPREADSHEET_ID", "test")
+    monkeypatch.setenv("SERVICE_ACCOUNT_JSON", "unused")
+    monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setattr(pi_worker.os.path, "ismount", lambda _: True)
+    ws = Mock()
+    ws.get_all_values.return_value = [["header"], _sheet_row(status)]
+    monkeypatch.setattr(pi_worker, "open_queue_worksheet", lambda *_: (Mock(title="queue"), ws))
+    process_row = Mock(return_value=0)
+    monkeypatch.setattr(pi_worker, "process_row", process_row)
+    cleanup = Mock()
+    monkeypatch.setattr(pi_worker.Colab, "stop_pending", cleanup)
+
+    assert pi_worker.main(args, base_dir=tmp_path) == 0
+
+    assert process_row.called == expected
+    assert cleanup.called == ("--colab" in args and "--dry-run" not in args)
+    if "--dry-run" in args:
+        assert "Colab T4" in capsys.readouterr().out
+    ws.batch_update.assert_not_called()
+
+
+def test_poll_does_not_touch_colab_when_lock_is_held(tmp_path, monkeypatch):
+    flock = Mock(side_effect=BlockingIOError)
+    monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(flock=flock, LOCK_EX=1, LOCK_NB=2))
+    monkeypatch.setenv("SPREADSHEET_ID", "test")
+    monkeypatch.setenv("SERVICE_ACCOUNT_JSON", "unused")
+    colab = Mock()
+    monkeypatch.setattr(pi_worker, "Colab", colab)
+
+    assert pi_worker.main(["--colab"], base_dir=tmp_path) == 0
+    colab.assert_not_called()
+
+
+@pytest.mark.parametrize("fail_upload", [False, True])
+def test_colab_session_released_after_execution_or_failure(tmp_path, monkeypatch, fail_upload):
+    worker = colab_worker.Colab(tmp_path)
+    input_file = tmp_path / "input.zip"
+    input_file.write_bytes(b"input")
+    output_file = tmp_path / "result"
+    operations = []
+
+    def run(args, **kwargs):
+        operation = args[len(worker.command)]
+        operations.append(operation)
+        assert worker.marker.is_file()
+        assert "GOOGLE_APPLICATION_CREDENTIALS" not in kwargs["env"]
+        if operation == "upload" and fail_upload:
+            return subprocess.CompletedProcess(args, 1, "", "sensitive value")
+        if operation == "upload":
+            assert args[-1] == "content/input.0"
+        if operation == "download":
+            assert args[-2].startswith("content/")
+            data = b'{"size": 3}' if args[-2] == "content/result.json" else b"out"
+            Path(args[-1]).write_bytes(data)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(colab_worker, "_run", run)
+    if fail_upload:
+        with pytest.raises(RuntimeError, match=r"^Colab upload .*exit=1"):
+            worker.execute(tmp_path, input_file, output_file)
+        assert operations == ["new", "upload", "stop"]
+    else:
+        worker.execute(tmp_path, input_file, output_file)
+        assert output_file.read_bytes() == b"out"
+        assert operations == ["new", "upload", "exec", "download", "download", "stop"]
+    assert not worker.marker.exists()
+
+
+def test_stop_failure_keeps_session_for_next_poll(tmp_path, monkeypatch):
+    worker = colab_worker.Colab(tmp_path)
+    name = "video-clip-pi-000000000000"
+    worker.marker.write_text(name, encoding="ascii")
+    stop = Mock(side_effect=[
+        subprocess.CompletedProcess([], 1, "", "network error"),
+        subprocess.CompletedProcess([], 1, "", f"[colab] Session '{name}' not found."),
+    ])
+    monkeypatch.setattr(colab_worker, "_run", stop)
+
+    with pytest.raises(RuntimeError, match="解放を確認できませんでした"):
+        worker.stop_pending()
+    assert worker.marker.read_text(encoding="ascii") == name
+    worker.stop_pending()
+    assert not worker.marker.exists()
+
+
+def test_job_failure_reason_survives_cleanup_failure(tmp_path, monkeypatch, caplog):
+    worker = colab_worker.Colab(tmp_path)
+    bundle = tmp_path / "input.zip"
+    bundle.write_bytes(b"input")
+
+    def run(args, **kwargs):
+        operation = args[len(worker.command)]
+        if operation == "exec":
+            return subprocess.CompletedProcess(args, 1, "CLIP_JOB_STAGE processing\n", "Connection was lost.")
+        if operation == "stop":
+            return subprocess.CompletedProcess(args, 1, "", "Authorization: Bearer synthetic-secret")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(colab_worker, "_run", run)
+    with pytest.raises(RuntimeError, match=r"stage=processing, reason=Connection was lost"):
+        worker.execute(tmp_path, bundle, tmp_path / "result")
+
+    assert worker.marker.is_file()
+    assert "synthetic-secret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("probe_result", "codec"),
+    [(0, "h264_nvenc"), (1, "libx264"), (subprocess.TimeoutExpired("ffmpeg", 10), "libx264")],
+)
+def test_render_job_selects_codec(tmp_path, monkeypatch, capsys, probe_result, codec):
+    job = {"task": "render", "clip_id": "clip", "output": "clip.mp4", "aspect": "16:9", "mask": "なし"}
+    with zipfile.ZipFile(tmp_path / "input.0", "w") as archive:
+        archive.writestr("job.json", json.dumps(job))
+
+    def run(args, **kwargs):
+        if args[0] == "ffmpeg":
+            assert args[args.index("-c:v") + 1] == "h264_nvenc"
+            assert args[args.index("-frames:v") + 1] == "1"
+            assert kwargs["timeout"] == 10
+            if isinstance(probe_result, Exception):
+                raise probe_result
+            return subprocess.CompletedProcess(args, probe_result)
+        return subprocess.CompletedProcess(args, 0)
+
+    def process(command, env):
+        assert command[command.index("--codec") + 1] == codec
+        output = tmp_path / "render" / "clip.mp4"
+        output.parent.mkdir()
+        output.write_bytes(b"mp4")
+
+    monkeypatch.setattr(colab_job, "CONTENT", tmp_path)
+    monkeypatch.setattr(colab_job.subprocess, "run", run)
+    monkeypatch.setattr(colab_job, "_run_processing", process)
+    colab_job.run_job()
+
+    assert f"CLIP_JOB_CODEC {codec}" in capsys.readouterr().out.splitlines()
+    assert (tmp_path / "output.0").read_bytes() == b"mp4"
+    assert json.loads((tmp_path / "result.json").read_text()) == {"size": 3}
+
+
+def test_processing_emits_heartbeats_until_exit(monkeypatch, capsys):
+    monkeypatch.setattr(colab_job, "HEARTBEAT_INTERVAL", 0.02)
+    colab_job._run_processing([sys.executable, "-c", "import time; time.sleep(0.12)"], dict(os.environ))
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) >= 2
+    assert set(lines) == {"CLIP_JOB_HEARTBEAT"}
+
+
+@pytest.mark.parametrize(
+    ("stderr", "stdout", "reason"),
+    [
+        ("No space\nleft on device", "Conversion failed", "No space left on device"),
+        ("", "bad input\nConversion failed", "FFmpeg failed"),
+        ("unexpected diagnostics", "", "Processing command failed"),
+    ],
+)
+def test_processing_emits_only_safe_stderr_or_stdout_tail(capsys, stderr, stdout, reason):
+    secret = "Authorization: Bearer synthetic-secret https://example.invalid/?token=secret"
+    if stderr:
+        stderr = f"Permission denied\n{'x' * 5000}\n{stderr}\n{secret}"
+    if stdout:
+        stdout += f"\n{secret}"
+    script = f"import sys; sys.stdout.write({stdout!r}); sys.stderr.write({stderr!r}); sys.exit(7)"
+
+    with pytest.raises(SystemExit) as error:
+        colab_job._run_processing([sys.executable, "-c", script], dict(os.environ))
+
+    assert error.value.code == 7
+    assert capsys.readouterr().out.splitlines()[-1] == f"CLIP_JOB_ERROR {reason}"
+
+
+@pytest.mark.parametrize(
+    ("operation", "stdout", "stderr", "expected"),
+    [
+        (
+            "exec", "CLIP_JOB_STAGE processing\nCLIP_JOB_ERROR FFmpeg failed\n"
+            "CLIP_JOB_ERROR Encoder initialization failed Authorization: Bearer synthetic-secret\n",
+            "Connection was lost https://example.invalid/?token=secret",
+            "exit=1, stage=processing, reason=Encoder initialization failed",
+        ),
+        (
+            "exec", "CLIP_JOB_STAGE processing\n",
+            "Connection was lost https://example.invalid/?token=secret",
+            "exit=1, stage=processing, reason=Connection was lost",
+        ),
+        (
+            "exec", "CLIP_JOB_STAGE processing\nCLIP_JOB_ERROR Authorization: Bearer synthetic-secret\n",
+            "", "exit=1, stage=processing, reason=Processing command failed",
+        ),
+        (
+            "upload", "", "Authorization: Bearer synthetic-secret https://example.invalid/?token=secret",
+            "exit=1",
+        ),
+        ("new", "", "TooManyAssignments: Authorization: Bearer synthetic-secret", "exit=1, reason=TooManyAssignments"),
+        ("exec", "Kernel synthetic-secret stopped before the code finished", "",
+         "exit=1, reason=Kernel stopped before the code finished"),
+        ("exec", "", "Timeout waiting for https://example.invalid/?token=secret",
+         "exit=1, reason=Timeout waiting for Colab"),
+    ],
+)
+def test_colab_run_reports_only_allowlisted_details(tmp_path, monkeypatch, operation, stdout, stderr, expected):
+    monkeypatch.setattr(
+        colab_worker, "_run", Mock(return_value=subprocess.CompletedProcess([], 1, stdout, stderr)),
+    )
+
+    with pytest.raises(RuntimeError) as error:
+        colab_worker.Colab(tmp_path).run(operation, timeout=10)
+
+    assert str(error.value) == f"Colab {operation} に失敗しました ({expected})"
+
+
+def test_render_config_import_error_is_recorded_without_raw_exception(tmp_path, monkeypatch, caplog):
+    cells = _sheet_row(Status.AWAITING_RENDER)
+    ws = Mock()
+    ws.row_values.return_value = cells
+    monkeypatch.setattr(
+        colab_worker, "load_render_config",
+        Mock(side_effect=ModuleNotFoundError("private diagnostic", name="yaml")),
+    )
+    colab = Mock()
+    result = colab_worker.process_row(
+        colab, Mock(), ws, QueueRow.from_sheet_row(2, cells),
+        worker_dir=tmp_path, work_dir=tmp_path, raw_remote="gdrive:video-clip-pipeline/01_raw/",
+    )
+
+    assert result == 1
+    colab.execute.assert_not_called()
+    updates = {update["range"]: update["values"][0][0] for update in ws.batch_update.call_args.args[0]}
+    assert updates["B2"] == Status.ERROR
+    assert updates["N2"] == "Pi のワーカー環境に PyYAML がありません"
+    assert "private diagnostic" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status", "result_status", "output", "folder", "task"),
+    [
+        (Status.DOWNLOADED, Status.TRANSCRIBED, "test_001.srt", "02_srt", "transcribe"),
+        (Status.AWAITING_RENDER, Status.COMPLETED, "test_001_final_16x9.mp4", "03_output", "render"),
+    ],
+)
+def test_publish_staged_result(tmp_path, monkeypatch, status, result_status, output, folder, task):
+    cells = _sheet_row(status)
+    ws = Mock()
+    ws.row_values.return_value = cells
+    spreadsheet = Mock()
+    monkeypatch.setattr(colab_worker, "load_dictionary_terms", lambda _: ["用語"])
+    copies = []
+
+    def copy(source, dest, _operation):
+        copies.append((source, dest))
+        if source.startswith("gdrive:"):
+            Path(dest).write_bytes(b"input")
+
+    def execute(_directory, bundle, result):
+        with zipfile.ZipFile(bundle) as archive:
+            assert json.loads(archive.read("job.json"))["task"] == task
+            assert all(not name.endswith((".env", "service_account.json", "rclone.conf"))
+                       for name in archive.namelist())
+            assert ("sub.srt" in archive.namelist()) == (task == "render")
+        result.write_bytes(b"output")
+
+    monkeypatch.setattr(colab_worker, "_copy", copy)
+    colab = SimpleNamespace(execute=execute)
+    result = colab_worker.process_row(
+        colab, spreadsheet, ws, QueueRow.from_sheet_row(2, cells),
+        worker_dir=Path(__file__).resolve().parents[1], work_dir=tmp_path,
+        raw_remote="gdrive:video-clip-pipeline/01_raw/",
+    )
+
+    assert result == 0
+    assert copies[-1][1] == f"gdrive:video-clip-pipeline/{folder}/{output}"
+    updates = {update["range"]: update["values"][0][0] for update in ws.batch_update.call_args.args[0]}
+    assert updates["B2"] == result_status
+    assert updates["J2" if task == "transcribe" else "K2"] == output

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video-clip-pipeline"
+version = "0.1.0"
+description = "YouTube video clip acquisition, transcription, proofreading, and rendering pipeline."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "gspread>=6.0.0",
+    "google-auth>=2.30.0",
+    "python-dotenv>=1.0.0",
+    "PyYAML>=6.0.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "faster-whisper>=1.1.0",
+    "av<19",
+    "Pillow>=10.0.0",
+    "nvidia-cublas-cu12; sys_platform == 'win32'",
+    "nvidia-cudnn-cu12; sys_platform == 'win32'",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+clip-pi-worker = "clip_pipeline.pi_worker:main"
+clip-transcribe = "clip_pipeline.transcribe:main"
+clip-render = "clip_pipeline.render_cli:main"
+clip-gpu = "clip_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

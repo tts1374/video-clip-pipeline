@@ -1,0 +1,14 @@
+[Unit]
+Description=YouTube Video Clip Queue Polling Worker
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__PI_USER__
+Group=__PI_GROUP__
+WorkingDirectory=__WORKER_DIR__
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+ExecStart=:"__WORKER_DIR__/.venv/bin/python" poll_worker.py
+StandardOutput=journal
+StandardError=journal
