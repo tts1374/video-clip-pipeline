@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from clip_pipeline.ass import SrtCue
+    from clip_pipeline.srt import SrtCue
 
 _TIMESTAMP = r"(?:[0-9]+:){0,2}[0-9]+(?:[.,][0-9]{1,3})?"
 _SEPARATORS = re.compile(r"[\s,、;]*")

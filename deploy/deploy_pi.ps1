@@ -86,6 +86,30 @@ if ($LASTEXITCODE -ne 0) { throw "Remote fonts mkdir failed" }
 & scp @SshBase -- (Join-Path $RepoRoot "fonts\*.ttf") "$RemoteTarget/fonts/"
 if ($LASTEXITCODE -ne 0) { throw "scp failed for fonts\*.ttf" }
 
+$SeDir = Join-Path $RepoRoot "se"
+$SeExtensions = @(".wav", ".mp3", ".m4a", ".ogg", ".flac")
+$SeFiles = @(
+    if (Test-Path -LiteralPath $SeDir -PathType Container) {
+        Get-ChildItem -LiteralPath $SeDir -File | Where-Object {
+            $_.Extension -in $SeExtensions -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        }
+    }
+)
+if ($SeFiles.Count) {
+    & ssh @SshBase -- $PiHost "mkdir -p -- $RemoteDirShell/se"
+    if ($LASTEXITCODE -ne 0) { throw "Remote SE mkdir failed" }
+    $SeSources = @($SeFiles.FullName)
+    & scp @SshBase -- @SeSources "$RemoteTarget/se/"
+    if ($LASTEXITCODE -ne 0) { throw "scp failed for SE files" }
+    $RemoteSeFiles = foreach ($File in $SeFiles) {
+        "$RemoteDirShell/se/'" + $File.Name.Replace("'", "'\''") + "'"
+    }
+    & ssh @SshBase -- $PiHost "chmod 644 -- $($RemoteSeFiles -join ' ')"
+    if ($LASTEXITCODE -ne 0) { throw "Remote SE chmod failed" }
+} else {
+    Write-Host "No local SE audio files to sync."
+}
+
 $RemoteFix = @"
 set -euo pipefail
 cd -- $RemoteDirShell

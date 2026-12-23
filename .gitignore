@@ -31,6 +31,11 @@ worker.lock
 *.webm
 *.m4a
 *.wav
+*.mp3
+*.ogg
+*.flac
+se/*
+!se/README.md
 *.srt
 *.vtt
 *.part

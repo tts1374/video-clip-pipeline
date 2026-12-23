@@ -16,7 +16,7 @@ YouTube 切り抜き動画の取得・文字起こし・字幕校正・焼き込
    - 焼き込みは Pi のタイマーから Colab を起動し、既定で High-RAM CPU ランタイム（8 vCPU）を使って `焼き込み待ち` のジョブを処理
    - 開発・検証・フォールバック用のローカル GPU CLI（RTX 4060 Ti 8GB 対応）: `clip-gpu` / `clip-transcribe` / `clip-render`
    - 現行 Colab ノートブック（フォールバック用）: `colab/clip_pipeline_prod.ipynb`
-   - 共通ロジック: `src/clip_pipeline/{schema,sheets,presets,srt,ass,cuts,render,runtime,transcribe,render_cli,mask_preview,cli}.py`
+   - 共通ロジック: `src/clip_pipeline/{schema,sheets,presets,srt,ass,cuts,se,render,runtime,transcribe,render_cli,mask_preview,cli}.py`
 
 ## ディレクトリ構成
 
@@ -27,6 +27,7 @@ video-clip-pipeline/
 │   └── gemini_proofread_rules.md  # Gemini 定期タスク用ルール正本（Drive 直下へ同期）
 ├── fonts/                         # 同梱 Google Fonts (OFL, 4書体 .ttf)
 ├── licenses/fonts/                # 同梱フォントの OFL ライセンス文書
+├── se/                            # ローカルで用意する効果音
 ├── src/clip_pipeline/
 │   ├── schema.py                  # シート列・ステータス定数・バリデーション（単一ソース）
 │   ├── sheets.py                  # gspread 共通ラッパー
@@ -63,6 +64,8 @@ pytest
 ## ローカル GPU CLI（RTX 4060 Ti）での実行
 
 `.env` に `SPREADSHEET_ID` と `SERVICE_ACCOUNT_JSON` を設定します。`PIPELINE_BASE_DIR` は素材と成果物の保存先で、未設定時はホームディレクトリの `video-clip-pipeline` を使います。Windows では `pip install -e ".[gpu]"` により CUDA 12 の cuBLAS / cuDNN DLL も `.venv` 内に導入され、実行時に自動登録されます。字幕焼き込みはリポジトリ同梱の 4 書体（`fonts/`、OFL）と `ass` フィルタ（`fontsdir` 指定）を使用するため、ローカル・Colab 間で追加フォント導入なしに同一の見た目で出力されます。`.srt` 先頭の `[叫び]` / `[小声]` / `[強調]` タグでスタイルを切り替えられ、タグなしの既存 `.srt` もそのまま利用できます。
+
+`.srt` の字幕先頭に `[se:ドン]` などのタグを付けると、その字幕の開始時刻に効果音を追加します。スタイルタグとの併用や、タグだけのキューも使えます。対応する音源を [`se/`](se/README.md) に配置してください。ローカルでは `--se-dir` で音源の場所を変更し、`--no-se` で効果音を無効にできます。Colab ジョブには Pi 上でそのクリップに必要な音源だけが同梱されます。
 
 ```powershell
 # キューの現状確認

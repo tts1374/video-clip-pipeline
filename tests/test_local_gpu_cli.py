@@ -5,13 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from clip_pipeline import cli, render_cli
 from clip_pipeline import transcribe as transcribe_mod
 from clip_pipeline.mask_preview import parse_rect
-from clip_pipeline.presets import load_render_config
+from clip_pipeline.presets import default_render_config, load_render_config
 from clip_pipeline.render import build_render_command, escape_ffmpeg_filter_path
 from clip_pipeline.render_cli import render_clip, select_render_rows
 from clip_pipeline.runtime import (
@@ -375,6 +376,7 @@ def test_render_cli_forwards_font_punctuation_and_cut_flags(tmp_path, monkeypatc
     raw = tmp_path / "example.mp4"
     srt = tmp_path / "example.srt"
     fonts = tmp_path / "custom fonts"
+    se_dir = tmp_path / "sound effects"
     monkeypatch.setattr(render_cli.LocalSettings, "from_env", lambda **_: SimpleNamespace(
         render_video_codec="libx264", render_preset="fast", render_crf=20, subtitle_font_name=None,
     ))
@@ -383,6 +385,8 @@ def test_render_cli_forwards_font_punctuation_and_cut_flags(tmp_path, monkeypatc
         assert kwargs["raw_path"] == raw
         assert kwargs["srt_path"] == srt
         assert kwargs["fonts_dir"] == fonts
+        assert kwargs["se_dir"] == se_dir
+        assert kwargs["enable_se"] is False
         assert kwargs["normalize_punctuation"] is False
         assert kwargs["cuts"] == "1-2, 3-4"
         return "out.mp4", tmp_path / "out.mp4", []
@@ -391,6 +395,7 @@ def test_render_cli_forwards_font_punctuation_and_cut_flags(tmp_path, monkeypatc
     assert render_cli.main([
         "--input", str(raw), "--srt", str(srt), "--fonts-dir", str(fonts), "--no-normalize-punctuation",
         "--cut", "1-2, 3-4",
+        "--se-dir", str(se_dir), "--no-se",
     ]) == 0
 
 
@@ -415,13 +420,47 @@ def test_render_sheet_cut_with_cli_override(tmp_path, monkeypatch, args, expecte
 def test_run_command_forwards_render_flags(tmp_path, monkeypatch):
     def render(args):
         assert args.fonts_dir == tmp_path
+        assert args.se_dir == tmp_path
+        assert args.no_se is True
         assert args.no_normalize_punctuation is True
         assert args.cut is None
         return 0
 
     monkeypatch.setattr(cli, "run_transcribe", lambda _: 0)
     monkeypatch.setattr(cli, "run_render", render)
-    assert cli.main(["run", "--fonts-dir", str(tmp_path), "--no-normalize-punctuation"]) == 0
+    assert cli.main([
+        "run", "--fonts-dir", str(tmp_path), "--no-normalize-punctuation",
+        "--se-dir", str(tmp_path), "--no-se",
+    ]) == 0
+
+
+def test_se_dry_run_validates_srt_and_files_without_ffprobe(tmp_path, monkeypatch):
+    raw = tmp_path / "raw.mp4"
+    srt = tmp_path / "sub.srt"
+    assets = tmp_path / "sounds"
+    assets.mkdir()
+    raw.touch()
+    monkeypatch.setattr(render_cli, "probe_media_info", Mock(side_effect=AssertionError("dry run probed media")))
+    monkeypatch.setattr(render_cli, "_supports_limiter_latency", lambda: True)
+    kwargs = {
+        "clip_id": "clip", "raw_path": raw, "srt_path": srt, "out_dir": tmp_path,
+        "config": default_render_config(), "se_dir": assets, "dry_run": True,
+    }
+    header = "1\n00:00:00,400 --> 00:00:00,900\n"
+    srt.write_text(header + "[se:unknown]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="未定義"):
+        render_clip(**kwargs)
+    _, _, disabled = render_clip(**kwargs, enable_se=False)
+    assert disabled[disabled.index("-c:a") + 1] == "copy"
+
+    srt.write_text(header + "[強調][se:ドン] Text\n", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="don"):
+        render_clip(**kwargs)
+    (assets / "don.wav").touch()
+    _, _, cmd = render_clip(**kwargs)
+    assert str(assets / "don.wav") in cmd
+    assert "adelay=400:all=1" in cmd[cmd.index("-filter_complex") + 1]
+    render_cli.probe_media_info.assert_not_called()
 
 
 def test_parse_rect() -> None:

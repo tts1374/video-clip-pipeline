@@ -40,6 +40,24 @@ class SubtitleStyle:
     alignment: int = 2
 
 
+@dataclass(frozen=True)
+class SoundEffectPreset:
+    name: str
+    tags: tuple[str, ...]
+    file: str
+    volume_db: float = -10.0
+
+
+def _default_sound_effects() -> dict[str, SoundEffectPreset]:
+    return {
+        "don": SoundEffectPreset("don", ("ドン", "don"), "don", -8.0),
+        "pikon": SoundEffectPreset("pikon", ("ピコン", "pikon"), "pikon"),
+        "chin": SoundEffectPreset("chin", ("チーン", "chin"), "chin"),
+        "tsukkomi": SoundEffectPreset("tsukkomi", ("ツッコミ", "バシッ", "tsukkomi"), "tsukkomi", -9.0),
+        "jan": SoundEffectPreset("jan", ("ジャン", "ジャジャン", "jan"), "jan", -9.0),
+    }
+
+
 def _default_subtitle_styles() -> dict[str, SubtitleStyle]:
     return {
         "default": SubtitleStyle("Default", "Rounded Mplus 1c ExtraBold"),
@@ -76,6 +94,9 @@ class RenderConfig:
     fonts_dir: Path | None = None
     normalize_punctuation: bool = True
     config_path: Path | None = field(default=None, repr=False, compare=False)
+    se_dir: Path | None = None
+    se_default_volume_db: float = -10.0
+    sound_effects: dict[str, SoundEffectPreset] = field(default_factory=_default_sound_effects)
 
     def __post_init__(self) -> None:
         if not self.styles:
@@ -103,14 +124,18 @@ class RenderConfig:
         return replace(self, font_name=font_name, font_name_windows=font_name, styles=styles)
 
     def resolved_fonts_dir(self, config_path: Path | None = None) -> Path:
-        if self.fonts_dir is None:
-            return DEFAULT_FONTS_DIR
-        if self.fonts_dir.is_absolute():
-            return self.fonts_dir
+        return self._resolve_asset_dir(self.fonts_dir, config_path) if self.fonts_dir else DEFAULT_FONTS_DIR
+
+    def resolved_se_dir(self, config_path: Path | None = None) -> Path:
+        return self._resolve_asset_dir(self.se_dir or Path("se"), config_path)
+
+    def _resolve_asset_dir(self, directory: Path, config_path: Path | None) -> Path:
+        if directory.is_absolute():
+            return directory
         parent = (config_path or self.config_path or DEFAULT_CONFIG_PATH).resolve().parent
         # Repository and Pi configs live under config/, while staged configs sit beside fonts/.
         root = parent.parent if parent.name == "config" else parent
-        return (root / self.fonts_dir).resolve()
+        return (root / directory).resolve()
 
     @property
     def base_subtitle_style(self) -> str:
@@ -155,6 +180,7 @@ def default_render_config() -> RenderConfig:
         },
         styles=styles,
         fonts_dir=Path("fonts"),
+        se_dir=Path("se"),
     )
 
 
@@ -228,6 +254,20 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
     raw_win_font = sub.get("font_name_windows", fallback.font_name_windows)
     font_name_windows = str(raw_win_font) if raw_win_font else None
 
+    se = raw.get("sound_effects") or {}
+    se_default_volume = float(se.get("default_volume_db", fallback.se_default_volume_db))
+    sound_effects = fallback.sound_effects.copy()
+    for key, preset in (se.get("presets") or {}).items():
+        key = str(key)
+        preset = preset or {}
+        base = sound_effects.get(key, SoundEffectPreset(key, (key,), key, se_default_volume))
+        sound_effects[key] = replace(
+            base,
+            tags=tuple(str(tag) for tag in preset.get("tags", base.tags)),
+            file=str(preset.get("file", base.file)),
+            volume_db=float(preset.get("volume_db", base.volume_db)),
+        )
+
     return RenderConfig(
         mask_presets=mask_presets,
         blur_radius=int(blur.get("luma_radius", fallback.blur_radius)),
@@ -245,4 +285,7 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
         fonts_dir=Path(sub["fonts_dir"]) if sub.get("fonts_dir") else None,
         normalize_punctuation=sub.get("normalize_punctuation", fallback.normalize_punctuation),
         config_path=target.resolve(),
+        se_dir=Path(se["se_dir"]) if se.get("se_dir") else fallback.se_dir,
+        se_default_volume_db=se_default_volume,
+        sound_effects=sound_effects,
     )

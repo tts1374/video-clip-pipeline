@@ -15,6 +15,8 @@ from pathlib import Path
 
 PART_SIZE = 8 * 1024 * 1024
 CONTENT = Path("/content")
+# This script starts standalone, before the package containing se.py is unpacked.
+SUPPORTED_SE_EXTENSIONS = (".wav", ".mp3", ".m4a", ".ogg", ".flac")
 HEARTBEAT_INTERVAL = 20
 ERROR_SUMMARY_LIMIT = 240
 ERROR_TAIL_BYTES = 4096
@@ -154,13 +156,19 @@ def run_job() -> None:
         output = CONTENT / "render" / job["output"]
         command = [
             "clip_pipeline.render_cli", "--input", str(CONTENT / "raw.mp4"),
-            "--srt", str(CONTENT / "sub.srt"), "--out-dir", str(output.parent),
+            "--srt", str(CONTENT / job.get("subtitle", "sub.srt")), "--out-dir", str(output.parent),
             "--config", str(CONTENT / "mask_presets.yaml"),
             f"--clip-id={job['clip_id']}", "--aspect", job["aspect"], f"--mask={job['mask']}",
             "--codec", codec,
         ]
         if has_fonts:
             command.extend(["--fonts-dir", str(fonts_dir)])
+        se_dir = CONTENT / "se"
+        if se_dir.is_dir() and any(
+            path.suffix.lower() in SUPPORTED_SE_EXTENSIONS and not path.is_symlink() and path.is_file()
+            for path in se_dir.iterdir()
+        ):
+            command.extend(["--se-dir", str(se_dir)])
         if job.get("cuts"):
             command.append(f"--cut={job['cuts']}")
 

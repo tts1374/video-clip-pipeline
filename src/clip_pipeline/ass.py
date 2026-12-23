@@ -4,59 +4,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 from clip_pipeline.cuts import TimeRange, shift_cues
 from clip_pipeline.presets import AspectStyle, RenderConfig, SubtitleStyle
+from clip_pipeline.se import extract_cue_tags
+from clip_pipeline.srt import SrtCue, extract_style_tag, parse_srt
 
-_SRT_TIME = r"\d+:\d{2}:\d{2}[,.]\d{3}"
-_SRT_HEADER = re.compile(
-    rf"^(?:[ \t]*\d+[ \t]*\n)?[ \t]*(?P<start>{_SRT_TIME})[ \t]*-->[ \t]*"
-    rf"(?P<end>{_SRT_TIME})(?:[ \t]+[^\n]*)?(?:\n|$)",
-    re.MULTILINE,
-)
-_STYLE_TAG = re.compile(r"^\[([^[\]\r\n]+)\][ \t\r\n]*")
-
-
-@dataclass(frozen=True)
-class SrtCue:
-    start_ms: int
-    end_ms: int
-    text: str
-
-
-def _srt_time_ms(timestamp: str) -> int:
-    hours, minutes, seconds, millis = map(int, re.split(r"[:,.]", timestamp))
-    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
-
-
-def parse_srt(srt_text: str) -> list[SrtCue]:
-    text = srt_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    headers = list(_SRT_HEADER.finditer(text))
-    cue_ends = [header.start() for header in headers[1:]] + [len(text)]
-    cues = []
-    for header, end in zip(headers, cue_ends):
-        lines = text[header.end():end].split("\n")
-        while lines and not lines[-1].strip(" \t"):
-            lines.pop()
-        cues.append(SrtCue(
-            start_ms=_srt_time_ms(header["start"]),
-            end_ms=_srt_time_ms(header["end"]),
-            text="\n".join(lines),
-        ))
-    return cues
-
-
-def extract_style_tag(text: str, config: RenderConfig) -> tuple[str, str]:
-    match = _STYLE_TAG.match(text)
-    if match:
-        tag = match[1].casefold()
-        for key, style in config.styles.items():
-            if any(tag == alias.casefold() for alias in style.tags):
-                return key, text[match.end():]
-    return "default", text
-
+__all__ = [
+    "SrtCue", "convert_srt_file_to_ass", "extract_style_tag", "normalize_subtitle_text", "parse_srt", "srt_to_ass",
+]
 
 def normalize_subtitle_text(text: str) -> str:
     lines = []
@@ -91,6 +48,7 @@ def srt_to_ass(
     aspect: str = "16:9",
     normalize_punctuation: bool | None = None,
     cut_ranges: Sequence[TimeRange] | None = None,
+    enable_se: bool = True,
 ) -> str:
     aspect_key = aspect or "16:9"
     if aspect_key not in config.aspects:
@@ -124,11 +82,13 @@ def srt_to_ass(
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ])
-    cues = parse_srt(srt_text)
-    if cut_ranges:
-        cues = shift_cues(cues, cut_ranges)
-    for cue in cues:
-        style_key, text = extract_style_tag(cue.text, config)
+    for cue in parse_srt(srt_text):
+        style_key, text, _ = extract_cue_tags(cue.text, config, enable_se=enable_se)
+        if cut_ranges:
+            shifted = shift_cues([cue], cut_ranges)
+            if not shifted:
+                continue
+            cue = shifted[0]
         if normalize_punctuation:
             text = normalize_subtitle_text(text)
         if not text.strip():
@@ -149,6 +109,7 @@ def convert_srt_file_to_ass(
     aspect: str = "16:9",
     normalize_punctuation: bool | None = None,
     cut_ranges: Sequence[TimeRange] | None = None,
+    enable_se: bool = True,
 ) -> None:
     ass = srt_to_ass(
         srt_path.read_text(encoding="utf-8-sig"),
@@ -156,5 +117,6 @@ def convert_srt_file_to_ass(
         aspect=aspect,
         normalize_punctuation=normalize_punctuation,
         cut_ranges=cut_ranges,
+        enable_se=enable_se,
     )
     ass_path.write_text(ass, encoding="utf-8", newline="\n")

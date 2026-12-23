@@ -119,6 +119,20 @@ def test_ass_events_escape_text_format_times_and_skip_empty_cues(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("enable_se", [True, False])
+def test_ass_strips_se_tags_and_omits_se_only_cues(enable_se):
+    srt = (
+        "1\n00:00:00,100 --> 00:00:00,900\n[se:ドン] [強調]\nテキスト。\n\n"
+        "2\n00:00:01,100 --> 00:00:01,300\n[SE：jan]\n\n"
+        "3\n00:00:02,100 --> 00:00:02,900\n[小声][se:ピコン] [BGM] 音楽\n"
+    )
+    ass = srt_to_ass(srt, config=default_render_config(), enable_se=enable_se)
+    lines = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+    assert len(lines) == 2
+    assert lines[0].endswith(",Highlight,,0,0,0,,テキスト")
+    assert lines[1].endswith(",Whisper,,0,0,0,,[BGM] 音楽")
+
+
 def test_ffmpeg_renders_all_styles_with_bundled_fonts(tmp_path):
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:

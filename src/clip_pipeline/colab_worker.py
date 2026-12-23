@@ -20,6 +20,7 @@ from clip_pipeline.cuts import parse_cut_ranges
 from clip_pipeline.presets import load_render_config
 from clip_pipeline.runtime import DEFAULT_WHISPER_MODEL
 from clip_pipeline.schema import QueueRow, Status, now_jst_str
+from clip_pipeline.se import SUPPORTED_SE_EXTENSIONS, extract_se_cues, resolve_se_events
 from clip_pipeline.sheets import load_dictionary_terms, update_queue_row
 from clip_pipeline.transcribe import build_initial_prompt
 
@@ -223,8 +224,9 @@ def process_row(
     transcribe = row.status == Status.DOWNLOADED
     try:
         if not transcribe:
+            is_ass = Path(row.srt_file).suffix.lower() == ".ass"
             cut_ranges = parse_cut_ranges(row.cuts)
-            if cut_ranges and Path(row.srt_file).suffix.lower() == ".ass":
+            if cut_ranges and is_ass:
                 raise ValueError("カット指定は .srt 字幕と併用してください")
         gpu = "T4" if transcribe else resolve_render_gpu()
         high_mem = False if transcribe else resolve_render_high_mem(gpu)
@@ -262,24 +264,40 @@ def process_row(
 
         with tempfile.TemporaryDirectory(prefix="colab-job-", dir=work_dir) as temp:
             directory = Path(temp)
+            se_files = []
+            if not transcribe:
+                srt = directory / ("sub.ass" if is_ass else "sub.srt")
+                _copy(srt_source, str(srt), "Drive 字幕取得")
+                if is_ass:
+                    job["subtitle"] = srt.name
+                else:
+                    cues = extract_se_cues(
+                        srt.read_text(encoding="utf-8-sig"), presets, cut_ranges=cut_ranges,
+                    )
+                    events = resolve_se_events(cues, presets, presets.resolved_se_dir(config))
+                    se_files = list(dict.fromkeys(event.file_path for event in events))
+
             raw = directory / "raw.mp4"
             _copy(raw_source, str(raw), "Drive 素材取得")
             bundle = directory / "input.zip"
             with zipfile.ZipFile(bundle, "w") as archive:
                 archive.write(raw, "raw.mp4")
-                archive.writestr("job.json", json.dumps(job))
                 for path in Path(__file__).parent.glob("*.py"):
                     archive.write(path, f"src/clip_pipeline/{path.name}")
                 if not transcribe:
-                    srt = directory / "sub.srt"
-                    _copy(srt_source, str(srt), "Drive 字幕取得")
-                    archive.write(srt, "sub.srt")
+                    for path in se_files:
+                        if path.suffix.lower() in SUPPORTED_SE_EXTENSIONS and not path.is_symlink() and path.is_file():
+                            archive.write(path, f"se/{path.name}")
+                        else:
+                            raise FileNotFoundError(f"効果音ファイルが見つかりません: {path.name}")
+                    archive.write(srt, srt.name)
                     archive.write(config, "mask_presets.yaml")
                     fonts_dir = worker_dir / "fonts"
                     if fonts_dir.is_dir():
                         for font in sorted(fonts_dir.iterdir()):
                             if font.suffix.lower() in {".ttf", ".otf"} and not font.is_symlink() and font.is_file():
                                 archive.write(font, f"fonts/{font.name}")
+                archive.writestr("job.json", json.dumps(job))
             raw.unlink()
             result = directory / "result"
             started = time.monotonic()

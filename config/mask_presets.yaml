@@ -78,3 +78,28 @@ subtitles:
       margin_h: 48
       scale_width: 1080
       scale_height: 1920
+
+sound_effects:
+  se_dir: "se"
+  default_volume_db: -10.0
+  presets:
+    don:
+      tags: ["ドン", "don"]
+      file: "don"
+      volume_db: -8.0
+    pikon:
+      tags: ["ピコン", "pikon"]
+      file: "pikon"
+      volume_db: -10.0
+    chin:
+      tags: ["チーン", "chin"]
+      file: "chin"
+      volume_db: -10.0
+    tsukkomi:
+      tags: ["ツッコミ", "バシッ", "tsukkomi"]
+      file: "tsukkomi"
+      volume_db: -9.0
+    jan:
+      tags: ["ジャン", "ジャジャン", "jan"]
+      file: "jan"
+      volume_db: -9.0

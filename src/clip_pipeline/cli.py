@@ -10,7 +10,7 @@ from pathlib import Path
 
 from clip_pipeline.mask_preview import create_mask_preview, parse_rect
 from clip_pipeline.presets import load_render_config
-from clip_pipeline.render_cli import add_render_arguments, run_render
+from clip_pipeline.render_cli import add_render_arguments, add_se_arguments, run_render
 from clip_pipeline.runtime import LocalSettings, configure_logging
 from clip_pipeline.sheets import (
     get_queue_rows,
@@ -75,6 +75,8 @@ def run_all_stages(args: argparse.Namespace) -> int:
         crf=args.crf,
         font_name=args.font_name,
         fonts_dir=args.fonts_dir,
+        se_dir=args.se_dir,
+        no_se=args.no_se,
         no_normalize_punctuation=args.no_normalize_punctuation,
         clip_id=args.clip_id,
         force=False,
@@ -150,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--crf", type=int, default=None)
     p_run.add_argument("--font-name", default=None)
     p_run.add_argument("--fonts-dir", type=Path, default=None)
+    add_se_arguments(p_run)
     p_run.add_argument("--no-normalize-punctuation", action="store_true")
     p_run.add_argument("--clip-id", action="append", default=None)
     p_run.add_argument("--dry-run", action="store_true")

@@ -2,8 +2,10 @@ from pathlib import Path
 
 import pytest
 
+from clip_pipeline.cuts import TimeRange
 from clip_pipeline.presets import default_render_config, load_render_config
 from clip_pipeline.render import build_render_command, escape_ffmpeg_filter_path
+from clip_pipeline.se import SoundEffectEvent
 from clip_pipeline.srt import format_srt_time, segments_to_srt
 
 
@@ -17,6 +19,66 @@ def test_format_srt_time_and_segments() -> None:
     )
 
 
+def _se_command(*events, **kwargs):
+    _, command = build_render_command(
+        clip_id="clip", raw_path="raw.mp4", srt_path="sub.ass", out_dir="out", se_events=events, **kwargs,
+    )
+    return command
+
+
+def test_empty_se_events_keep_exact_legacy_command():
+    _, legacy = build_render_command(clip_id="clip", raw_path="raw.mp4", srt_path="sub.ass", out_dir="out")
+    empty = _se_command()
+    assert empty == legacy
+    assert empty[empty.index("-c:a") + 1] == "copy"
+
+
+def test_single_se_uses_complex_graph_with_aac():
+    command = _se_command(SoundEffectEvent(0, "don", Path("se/don.wav"), -8))
+    graph = command[command.index("-filter_complex") + 1]
+    assert command[2:6] == ["-i", "raw.mp4", "-i", str(Path("se/don.wav"))]
+    assert "-vf" not in command
+    assert "[0:v]ass='sub.ass'[v_out]" in graph
+    assert "[1:a]aresample=48000,aformat=channel_layouts=stereo[se_src_0]" in graph
+    assert "[se_src_0]volume=-8dB[se_0]" in graph
+    assert "[0:a][se_0]amix=inputs=2:duration=first:dropout_transition=0:normalize=0," in graph
+    assert graph.endswith("alimiter=limit=0.95:level=0:latency=1[a_out]")
+    assert command[command.index("-map"):][:4] == ["-map", "[v_out]", "-map", "[a_out]"]
+    assert command[command.index("-c:a"):][:4] == ["-c:a", "aac", "-b:a", "192k"]
+
+
+def test_se_inputs_are_deduplicated_and_mixed_after_cut_and_mask():
+    don = Path("se/don.wav")
+    jan = Path("se/jan.m4a")
+    command = _se_command(
+        SoundEffectEvent(100, "don", don, -8),
+        SoundEffectEvent(300, "jan", jan, -9),
+        SoundEffectEvent(350, "impact", don, -12.5),
+        cut_ranges=[TimeRange(1000, 2000)], duration_ms=3000, mask_key="IIDX",
+    )
+    graph = command[command.index("-filter_complex") + 1]
+    assert command[2:8] == ["-i", "raw.mp4", "-i", str(don), "-i", str(jan)]
+    assert "[v_cut]split[base][blur_src]" in graph
+    assert "asplit=2[se_src_0][se_src_2]" in graph
+    assert "[se_src_1]volume=-9dB,adelay=300:all=1[se_1]" in graph
+    assert "[se_src_2]volume=-12.5dB,adelay=350:all=1[se_2]" in graph
+    assert "[a_cut][se_0][se_1][se_2]amix=inputs=4:duration=first" in graph
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_se_with_silent_input(count):
+    events = [SoundEffectEvent(20, "don", Path("don.wav"), -8)] * count
+    command = _se_command(*events, has_audio=False, duration_ms=1000)
+    graph = command[command.index("-filter_complex") + 1]
+    assert "[0:a]" not in graph
+    if count == 1:
+        assert "amix=" not in graph
+    else:
+        assert "amix=inputs=2:duration=longest" in graph
+    assert graph.endswith("alimiter=limit=0.95:level=0:latency=1[a_out]")
+    assert command[command.index("-t") + 1] == "1.000"
+
+
 def test_load_render_config_from_repo_yaml() -> None:
     cfg = load_render_config()
     assert cfg == default_render_config()
@@ -26,6 +88,7 @@ def test_load_render_config_from_repo_yaml() -> None:
     assert cfg.aspects["16:9"].tag == "16x9"
     assert cfg.aspects["9:16"].scale_width == 1080
     assert cfg.resolved_fonts_dir() == Path(__file__).resolve().parents[1] / "fonts"
+    assert cfg.resolved_se_dir() == Path(__file__).resolve().parents[1] / "se"
 
 
 def test_load_legacy_config(tmp_path: Path) -> None:
@@ -50,6 +113,8 @@ def test_load_legacy_config(tmp_path: Path) -> None:
     assert cfg.aspects["9:16"].font_size == 14
     assert (cfg.aspects["9:16"].play_res_x, cfg.aspects["9:16"].play_res_y) == (1080, 1920)
     assert cfg.resolved_fonts_dir() == default_render_config().resolved_fonts_dir()
+    assert cfg.sound_effects == default_render_config().sound_effects
+    assert cfg.se_default_volume_db == -10
 
 
 @pytest.mark.parametrize("config_dir", ["", "config"])

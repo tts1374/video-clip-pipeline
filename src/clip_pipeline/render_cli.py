@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from clip_pipeline.ass import convert_srt_file_to_ass
+from clip_pipeline.ass import srt_to_ass
 from clip_pipeline.cuts import parse_cut_ranges
 from clip_pipeline.presets import RenderConfig, load_render_config
 from clip_pipeline.render import build_render_command
@@ -29,6 +29,7 @@ from clip_pipeline.schema import (
     now_jst_str,
     summarize_error,
 )
+from clip_pipeline.se import extract_se_cues, resolve_se_events
 from clip_pipeline.sheets import get_queue_rows, open_queue_worksheet, update_queue_row
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,18 @@ def probe_media_info(video_path: Path) -> tuple[int | None, bool]:
     return (round(duration * 1000) if math.isfinite(duration) else None), has_audio
 
 
+def _supports_limiter_latency() -> bool:
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-h", "filter=alimiter"],
+            check=False, capture_output=True,
+        )
+    except OSError:
+        # Dry runs can still produce a command on systems without FFmpeg installed.
+        return True
+    return any(line.split(maxsplit=1)[:1] == [b"latency"] for line in result.stdout.splitlines())
+
+
 def render_clip(
     *,
     clip_id: str,
@@ -86,6 +99,8 @@ def render_clip(
     fonts_dir: Path | None = None,
     normalize_punctuation: bool | None = None,
     cuts: str | None = None,
+    se_dir: Path | None = None,
+    enable_se: bool = True,
 ) -> tuple[str, Path, list[str]]:
     cut_ranges = parse_cut_ranges(cuts)
     is_ass = srt_path.suffix.lower() == ".ass"
@@ -95,6 +110,23 @@ def render_clip(
         raise FileNotFoundError(f"素材ファイルが見つかりません: {raw_path}")
     if not srt_path.is_file():
         raise FileNotFoundError(f"字幕ファイルが見つかりません: {srt_path}")
+
+    srt_text = ""
+    if not is_ass and (enable_se or not dry_run):
+        srt_text = srt_path.read_text(encoding="utf-8-sig")
+    se_cues = []
+    if not is_ass and enable_se:
+        se_cues = extract_se_cues(srt_text, config, cut_ranges=cut_ranges)
+    duration_ms, has_audio = None, True
+    if not dry_run and (cut_ranges or se_cues):
+        duration_ms, has_audio = probe_media_info(raw_path)
+    se_events = []
+    if se_cues:
+        se_events = resolve_se_events(
+            se_cues, config, se_dir if se_dir is not None else config.resolved_se_dir(),
+            cut_ranges=cut_ranges, duration_ms=duration_ms,
+        )
+    limiter_latency = not se_events or _supports_limiter_latency()
 
     resolved_preset = preset or default_preset_for_codec(video_codec)
     if fonts_dir is None:
@@ -116,10 +148,11 @@ def render_clip(
             crf=crf,
             fonts_dir=fonts_dir,
             cut_ranges=cut_ranges,
+            se_events=se_events,
+            limiter_latency=limiter_latency,
         )
         return out_name, out_dir / out_name, cmd
 
-    duration_ms, has_audio = probe_media_info(raw_path) if cut_ranges else (None, True)
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="clip_render_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -127,11 +160,13 @@ def render_clip(
         if is_ass:
             shutil.copyfile(srt_path, tmp_ass)
         else:
-            convert_srt_file_to_ass(
-                srt_path, tmp_ass, config=config, aspect=aspect,
+            ass = srt_to_ass(
+                srt_text, config=config, aspect=aspect,
                 normalize_punctuation=normalize_punctuation,
                 cut_ranges=cut_ranges,
+                enable_se=enable_se,
             )
+            tmp_ass.write_text(ass, encoding="utf-8", newline="\n")
 
         out_name, cmd = build_render_command(
             clip_id=clip_id,
@@ -148,6 +183,8 @@ def render_clip(
             cut_ranges=cut_ranges,
             duration_ms=duration_ms,
             has_audio=has_audio,
+            se_events=se_events,
+            limiter_latency=limiter_latency,
         )
         logger.info("FFmpeg 実行: %s", format_cmd(cmd))
         res = subprocess.run(
@@ -184,6 +221,7 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--crf", type=int, default=None, help="品質値 CRF/CQ (既定: RENDER_CRF または 20)")
     parser.add_argument("--font-name", default=None, help="字幕フォント名を明示上書き")
     parser.add_argument("--fonts-dir", type=Path, default=None, help="字幕フォントファイルのディレクトリ")
+    add_se_arguments(parser)
     parser.add_argument("--no-normalize-punctuation", action="store_true", help="SRT 字幕の句読点を保持する")
     parser.add_argument("--clip-id", action="append", default=None, help="処理対象の clip_id を絞り込む（複数指定可）")
     parser.add_argument(
@@ -199,6 +237,11 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mask", default="なし", help="--input 使用時のマスクプリセット名 (なし / IIDX 等)")
     parser.add_argument("--cut", default=None, help='カット区間（例: "00:11.5-00:14.5, 00:18.0-00:21.2"）')
     parser.add_argument("-v", "--verbose", action="store_true", help="詳細ログを表示")
+
+
+def add_se_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--se-dir", type=Path, default=None, help="効果音ファイルのディレクトリ")
+    parser.add_argument("--no-se", action="store_true", help="効果音タグを字幕から除き、音声を追加しない")
 
 
 def run_render(args: argparse.Namespace) -> int:
@@ -242,6 +285,8 @@ def run_render(args: argparse.Namespace) -> int:
             fonts_dir=args.fonts_dir,
             normalize_punctuation=False if args.no_normalize_punctuation else None,
             cuts=args.cut,
+            se_dir=args.se_dir,
+            enable_se=not args.no_se,
         )
         if args.dry_run:
             print(f"[DRY-RUN] 単発焼き込み: {final_path}")
@@ -322,6 +367,8 @@ def run_render(args: argparse.Namespace) -> int:
                 fonts_dir=args.fonts_dir,
                 normalize_punctuation=False if args.no_normalize_punctuation else None,
                 cuts=cuts,
+                se_dir=args.se_dir,
+                enable_se=not args.no_se,
             )
 
             if args.dry_run:

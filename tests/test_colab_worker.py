@@ -230,13 +230,18 @@ def test_job_failure_reason_survives_cleanup_failure(tmp_path, monkeypatch, capl
     [(0, "h264_nvenc"), (1, "libx264"), (subprocess.TimeoutExpired("ffmpeg", 10), "libx264")],
 )
 @pytest.mark.parametrize("bundled_fonts", [False, True])
-def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys, probe_result, codec, bundled_fonts):
+@pytest.mark.parametrize("bundled_se", [False, True])
+def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys, probe_result, codec, bundled_fonts, bundled_se):
     job = {"task": "render", "clip_id": "clip", "output": "clip.mp4", "aspect": "16:9", "mask": "なし"}
     if bundled_fonts:
         job["cuts"] = "1.0-2.5, 3-4"
     with zipfile.ZipFile(tmp_path / "input.0", "w") as archive:
         archive.writestr("job.json", json.dumps(job))
         archive.writestr("fonts/README.txt", "")
+        archive.writestr("se/README.md", "")
+        archive.writestr("se/directory.mp3/", "")
+        if bundled_se:
+            archive.writestr("se/don.FLAC", b"audio")
         if bundled_fonts:
             archive.writestr("fonts/subtitle.ttf", b"font")
 
@@ -262,6 +267,10 @@ def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys,
             assert command[command.index("--fonts-dir") + 1] == str(tmp_path / "fonts")
         else:
             assert "--fonts-dir" not in command
+        if bundled_se:
+            assert command[command.index("--se-dir") + 1] == str(tmp_path / "se")
+        else:
+            assert "--se-dir" not in command
         output = tmp_path / "render" / "clip.mp4"
         output.parent.mkdir()
         output.write_bytes(b"mp4")
@@ -430,6 +439,80 @@ def test_invalid_render_cut_fails_before_staging_or_launch(tmp_path, monkeypatch
     updates = {update["range"]: update["values"][0][0] for update in ws.batch_update.call_args.args[0]}
     assert updates["B2"] == Status.ERROR
     assert "カット区間" in updates["N2"]
+
+
+@pytest.mark.parametrize(("tag", "message"), [
+    ("[se:unknown]", "未定義の効果音タグ"),
+    ("[se:ドン]", "効果音 don のファイルが見つかりません"),
+])
+def test_render_se_failures_are_recorded_before_launch(tmp_path, monkeypatch, tag, message):
+    cells = _sheet_row(Status.AWAITING_RENDER)
+    ws = Mock()
+    ws.row_values.return_value = cells
+    colab = Mock()
+
+    def copy(_source, dest, _operation):
+        assert Path(dest).name == "sub.srt"
+        Path(dest).write_text(f"1\n00:00:00,100 --> 00:00:00,200\n{tag}\n", encoding="utf-8")
+
+    copy_file = Mock(side_effect=copy)
+    monkeypatch.setattr(colab_worker, "_copy", copy_file)
+    assert colab_worker.process_row(
+        colab, Mock(), ws, QueueRow.from_sheet_row(2, cells),
+        worker_dir=tmp_path, work_dir=tmp_path, raw_remote="gdrive:fixtures/01_raw/",
+    ) == 1
+    copy_file.assert_called_once()
+    colab.execute.assert_not_called()
+    updates = {update["range"]: update["values"][0][0] for update in ws.batch_update.call_args.args[0]}
+    assert updates["B2"] == Status.ERROR
+    assert message in updates["N2"]
+    assert str(tmp_path) not in updates["N2"]
+
+
+@pytest.mark.parametrize("subtitle_ext", [".srt", ".ass"])
+def test_render_staging_bundles_only_required_se(tmp_path, monkeypatch, subtitle_ext):
+    cells = _sheet_row(Status.AWAITING_RENDER)
+    cells[9] = f"test_001{subtitle_ext}"
+    if subtitle_ext == ".srt":
+        cells += [""] * 4 + ["0-0.5"]
+    ws = Mock()
+    ws.row_values.return_value = cells
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "mask_presets.yaml").write_text(
+        "sound_effects: {se_dir: sound-files}", encoding="utf-8",
+    )
+    assets = tmp_path / "sound-files"
+    assets.mkdir()
+    for name in ("don.mp3", "don.wav", "pikon.ogg", "jan.m4a", ".env", "service_account.json"):
+        (assets / name).write_bytes(b"fixture")
+
+    def copy(source, dest, _operation):
+        if source.endswith(subtitle_ext):
+            Path(dest).write_text(
+                "1\n00:00:00,100 --> 00:00:00,200\n[se:chin]\n\n"
+                "2\n00:00:00,700 --> 00:00:00,800\n[se:don][強調][se:PiKoN][se:don] テキスト\n",
+                encoding="utf-8",
+            )
+        elif source.endswith("_raw.mp4"):
+            Path(dest).touch()
+
+    def execute(_directory, bundle, result, **_kwargs):
+        with zipfile.ZipFile(bundle) as archive:
+            names = archive.namelist()
+            expected = ["se/don.wav", "se/pikon.ogg"] if subtitle_ext == ".srt" else []
+            assert sorted(name for name in names if name.startswith("se/")) == expected
+            assert "src/clip_pipeline/se.py" in names
+            assert f"sub{subtitle_ext}" in names
+            assert all(not name.endswith((".env", "service_account.json")) for name in names)
+            if subtitle_ext == ".ass":
+                assert json.loads(archive.read("job.json"))["subtitle"] == "sub.ass"
+        result.write_bytes(b"mp4")
+
+    monkeypatch.setattr(colab_worker, "_copy", copy)
+    assert colab_worker.process_row(
+        SimpleNamespace(execute=execute), Mock(), ws, QueueRow.from_sheet_row(2, cells),
+        worker_dir=tmp_path, work_dir=tmp_path, raw_remote="gdrive:fixtures/01_raw/",
+    ) == 0
 
 
 @pytest.mark.parametrize(

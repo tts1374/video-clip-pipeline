@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
 from clip_pipeline.cuts import TimeRange, compute_keep_ranges
 from clip_pipeline.presets import RenderConfig, default_render_config
+from clip_pipeline.se import SoundEffectEvent
 
 CUT_AUDIO_FADE_SEC = 0.015
 
@@ -60,6 +62,48 @@ def _cut_filters(
     return filters, "[v_cut]", audio_out
 
 
+def _sound_effect_filters(
+    events: Sequence[SoundEffectEvent], audio_in: str, limiter_latency: bool,
+) -> tuple[list[str], list[str]]:
+    by_file: dict[Path, list[int]] = defaultdict(list)
+    for index, event in enumerate(events):
+        by_file[event.file_path].append(index)
+
+    inputs = []
+    filters = []
+    for input_index, (path, indices) in enumerate(by_file.items(), start=1):
+        inputs.extend(["-i", str(path)])
+        chain = f"[{input_index}:a]aresample=48000,aformat=channel_layouts=stereo"
+        if len(indices) > 1:
+            chain += f",asplit={len(indices)}"
+        filters.append(chain + "".join(f"[se_src_{i}]" for i in indices))
+
+    outputs = []
+    for index, event in enumerate(events):
+        output = f"[se_{index}]"
+        chain = f"[se_src_{index}]volume={event.volume_db:g}dB"
+        if event.time_ms > 0:
+            chain += f",adelay={event.time_ms}:all=1"
+        filters.append(chain + output)
+        outputs.append(output)
+
+    mix = audio_in + "".join(outputs)
+    if audio_in or len(events) > 1:
+        duration = "first" if audio_in else "longest"
+        mix += f"amix=inputs={len(events) + bool(audio_in)}:duration={duration}:dropout_transition=0:normalize=0,"
+    if limiter_latency:
+        mix += "alimiter=limit=0.95:level=0:latency=1"
+    else:
+        # FFmpeg 4.4 outputs the sample after the write position in its lookahead buffer.
+        # At 48 kHz with a 5 ms attack, pad and remove the resulting 239 samples of delay.
+        mix += (
+            "aresample=48000,apad=pad_len=239,alimiter=limit=0.95:level=0:attack=5,"
+            "atrim=start_sample=239,asetpts=PTS-239/SR/TB"
+        )
+    filters.append(mix + "[a_out]")
+    return inputs, filters
+
+
 def build_render_command(
     *,
     clip_id: str,
@@ -77,6 +121,8 @@ def build_render_command(
     duration_ms: int | None = None,
     has_audio: bool = True,
     audio_fade_sec: float = CUT_AUDIO_FADE_SEC,
+    se_events: Sequence[SoundEffectEvent] | None = None,
+    limiter_latency: bool = True,
 ) -> tuple[str, list[str]]:
     cfg = config or default_render_config()
 
@@ -130,6 +176,8 @@ def build_render_command(
     else:
         encode_args.extend(["-cq", str(crf)])
     video_in = "[0:v]"
+    audio_out = "[0:a]" if has_audio else ""
+    cut_filters = []
     if cut_ranges:
         keeps = compute_keep_ranges(cut_ranges, duration_ms=duration_ms)
         cut_filters, video_in, audio_out = _cut_filters(keeps, has_audio, audio_fade_sec)
@@ -143,17 +191,29 @@ def build_render_command(
             f"[v_masked]{post_chain}[v_out]"
         )
 
-    if cut_ranges:
+    if cut_ranges or se_events:
         cut_filters.append(filter_complex if mask_rect is not None else f"{video_in}{post_chain}[v_out]")
-        audio_map = ["-map", audio_out] if has_audio else []
-        audio_encode = ["-c:a", "aac", "-b:a", "192k"] if has_audio else []
+        se_inputs = []
+        duration_args = []
+        if se_events:
+            se_inputs, se_filters = _sound_effect_filters(se_events, audio_out, limiter_latency)
+            cut_filters.extend(se_filters)
+            audio_out = "[a_out]"
+            if not has_audio and duration_ms is not None:
+                # An effect near the end of a silent clip can otherwise extend the MP4.
+                edited_ms = duration_ms
+                if cut_ranges:
+                    edited_ms = sum(end - start for start, end in keeps if end is not None)
+                duration_args = ["-t", f"{edited_ms / 1000:.3f}"]
+        audio_map = ["-map", audio_out] if audio_out else []
+        audio_encode = ["-c:a", "aac", "-b:a", "192k"] if audio_out else []
         return out_name, [
             "ffmpeg", "-y",
-            "-i", str(raw_path),
+            "-i", str(raw_path), *se_inputs,
             "-filter_complex", ";".join(cut_filters),
             "-map", "[v_out]", *audio_map,
             *encode_args, "-pix_fmt", "yuv420p", *audio_encode, "-movflags", "+faststart",
-            out_path,
+            *duration_args, out_path,
         ]
 
     encode_args.extend(["-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart"])
