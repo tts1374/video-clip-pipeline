@@ -75,7 +75,7 @@ def test_se_config_overrides_supported_presets(tmp_path, config_parent):
     assert loaded.resolved_se_dir() == tmp_path / "sounds"
     assert loaded.auto_cut_whoosh is False
     assert set(loaded.sound_effects) == {"pop", "whoosh"}
-    assert loaded.sound_effects["pop"] == SoundEffectPreset("pop", ("ポップ", "pop"), "impact.wav", -18)
+    assert loaded.sound_effects["pop"] == SoundEffectPreset("pop", ("ポップ", "pop"), "impact.wav", -4.0)
     assert loaded.sound_effects["whoosh"] == default_render_config().sound_effects["whoosh"]
 
 
@@ -150,7 +150,7 @@ def test_se_cut_synchronization(tmp_path):
     assert [(event.time_ms, event.preset_key) for event in events] == [
         (cue.time_ms, cue.preset_key) for cue in cues[:-1]
     ]
-    assert events[0].volume_db == -18
+    assert events[0].volume_db == -4.0
 
 
 @pytest.mark.parametrize(("cuts", "join_times"), [
@@ -165,7 +165,7 @@ def test_cut_whoosh_uses_only_joins_between_retained_segments(tmp_path, cuts, jo
         [], default_render_config(), tmp_path, cut_ranges=parse_cut_ranges(cuts), duration_ms=4000,
     )
     assert [event.time_ms for event in events] == join_times
-    assert all(event.preset_key == "whoosh" and event.volume_db == -16 for event in events)
+    assert all(event.preset_key == "whoosh" and event.volume_db == -10.0 for event in events)
 
 
 @pytest.mark.parametrize(("manual_time", "expected"), [(899, [899, 1000]), (900, [900]), (1101, [1101, 1000])])
@@ -232,7 +232,7 @@ def test_render_cut_whoosh(tmp_path, caplog, cuts, auto, enable_se, manual, has_
     if expected_ms is None:
         assert max(map(abs, samples)) < 150
     else:
-        assert f"adelay={expected_ms}:all=1" in graph
+        assert f"volume=-10dB,adelay={expected_ms}:all=1" in graph
         assert max(map(abs, samples[(expected_ms + 10) * 48:(expected_ms + 60) * 48])) > 800
         assert max(map(abs, samples[:(expected_ms - 20) * 48])) < 150
     assert ("自動効果音をスキップ" in caplog.text) is (not has_asset)
@@ -264,6 +264,8 @@ def test_render_with_cuts_subtitles_and_se_smoke(tmp_path, base_audio):
     assert duration_ms == pytest.approx(3000, abs=70)
     assert has_audio
     assert command.count(str(assets / "pop.wav")) == 1
+    graph = command[command.index("-filter_complex") + 1]
+    assert graph.count("volume=-4dB,") == 2
     samples = array("h", _ffmpeg("-i", str(output), "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"))
 
     def rms(start, end):

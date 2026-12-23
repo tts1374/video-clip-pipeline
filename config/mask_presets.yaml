@@ -86,8 +86,8 @@ sound_effects:
     pop:
       tags: ["ポップ", "pop"]
       file: "pop"
-      volume_db: -18.0
+      volume_db: -4.0
     whoosh:
       tags: ["シュッ", "whoosh"]
       file: "whoosh"
-      volume_db: -16.0
+      volume_db: -10.0

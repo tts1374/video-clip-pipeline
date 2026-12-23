@@ -50,8 +50,8 @@ class SoundEffectPreset:
 
 def _default_sound_effects() -> dict[str, SoundEffectPreset]:
     return {
-        "pop": SoundEffectPreset("pop", ("ポップ", "pop"), "pop", -18.0),
-        "whoosh": SoundEffectPreset("whoosh", ("シュッ", "whoosh"), "whoosh", -16.0),
+        "pop": SoundEffectPreset("pop", ("ポップ", "pop"), "pop", -4.0),
+        "whoosh": SoundEffectPreset("whoosh", ("シュッ", "whoosh"), "whoosh", -10.0),
     }
 
 
