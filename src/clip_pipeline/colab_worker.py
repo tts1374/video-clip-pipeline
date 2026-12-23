@@ -16,6 +16,7 @@ from pathlib import Path
 from gspread import Spreadsheet, Worksheet
 
 from clip_pipeline.colab_job import PART_SIZE, safe_job_error, split_parts
+from clip_pipeline.cuts import parse_cut_ranges
 from clip_pipeline.presets import load_render_config
 from clip_pipeline.runtime import DEFAULT_WHISPER_MODEL
 from clip_pipeline.schema import QueueRow, Status, now_jst_str
@@ -221,6 +222,10 @@ def process_row(
 ) -> int:
     transcribe = row.status == Status.DOWNLOADED
     try:
+        if not transcribe:
+            cut_ranges = parse_cut_ranges(row.cuts)
+            if cut_ranges and Path(row.srt_file).suffix.lower() == ".ass":
+                raise ValueError("カット指定は .srt 字幕と併用してください")
         gpu = "T4" if transcribe else resolve_render_gpu()
         high_mem = False if transcribe else resolve_render_high_mem(gpu)
         clip_id = _basename(row.clip_id)
@@ -249,6 +254,8 @@ def process_row(
             output = f"{clip_id}_final_{presets.aspects[aspect].tag}.mp4"
             job = {"task": "render", "clip_id": clip_id, "output": _basename(output),
                    "aspect": aspect, "mask": row.mask or "なし"}
+            if row.cuts:
+                job["cuts"] = row.cuts
             srt_source = _drive_file(raw_remote, "02_srt", row.srt_file)
             target_dir = "03_output"
         destination = _drive_file(raw_remote, target_dir, output)

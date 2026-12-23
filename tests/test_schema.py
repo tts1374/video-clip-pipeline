@@ -1,8 +1,10 @@
 import datetime as dt
 import subprocess
+from unittest.mock import Mock
 
 from clip_pipeline.schema import (
     JST,
+    QUEUE_COL_COUNT,
     QueueCol,
     QueueRow,
     Status,
@@ -10,6 +12,7 @@ from clip_pipeline.schema import (
     summarize_error,
     validate_download_row,
 )
+from clip_pipeline.sheets import update_queue_row
 
 
 def test_queue_row_parsing_pads_short_rows() -> None:
@@ -21,7 +24,22 @@ def test_queue_row_parsing_pads_short_rows() -> None:
     assert row.start == ""
     assert row.end == ""
     assert row.error_detail == ""
+    assert row.cuts == ""
     assert int(QueueCol.ERROR) == 14
+
+
+def test_queue_cuts_read_and_write_column_o() -> None:
+    assert QueueCol.CUTS == QUEUE_COL_COUNT == 15
+    cuts = "00:11.5-00:14.5, 00:18.0-00:21.2"
+    row = QueueRow.from_sheet_row(5, ["clip"] + [""] * 13 + [f" {cuts} "])
+    assert row.cuts == cuts
+    ws = Mock()
+    update_queue_row(ws, row.row_idx, cuts=None)
+    ws.batch_update.assert_not_called()
+    update_queue_row(ws, row.row_idx, cuts=cuts)
+    ws.batch_update.assert_called_once_with([{"range": "O5", "values": [[cuts]]}], value_input_option="RAW")
+    update_queue_row(ws, row.row_idx, cuts="")
+    ws.batch_update.assert_called_with([{"range": "O5", "values": [[""]]}], value_input_option="RAW")
 
 
 def test_validate_download_row_cases() -> None:

@@ -52,6 +52,7 @@ def update_queue_row(
     out_file: str | None = None,
     updated_at: str | None = None,
     error_detail: str | None = None,
+    cuts: str | None = None,
 ) -> None:
     updates = []
     if status is not None:
@@ -66,6 +67,8 @@ def update_queue_row(
         updates.append({"range": f"M{row_idx}", "values": [[updated_at]]})
     if error_detail is not None:
         updates.append({"range": f"N{row_idx}", "values": [[error_detail]]})
+    if cuts is not None:
+        updates.append({"range": f"O{row_idx}", "values": [[cuts]]})
     if updates:
         ws_queue.batch_update(updates, value_input_option="RAW")
 

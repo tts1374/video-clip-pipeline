@@ -232,6 +232,8 @@ def test_job_failure_reason_survives_cleanup_failure(tmp_path, monkeypatch, capl
 @pytest.mark.parametrize("bundled_fonts", [False, True])
 def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys, probe_result, codec, bundled_fonts):
     job = {"task": "render", "clip_id": "clip", "output": "clip.mp4", "aspect": "16:9", "mask": "なし"}
+    if bundled_fonts:
+        job["cuts"] = "1.0-2.5, 3-4"
     with zipfile.ZipFile(tmp_path / "input.0", "w") as archive:
         archive.writestr("job.json", json.dumps(job))
         archive.writestr("fonts/README.txt", "")
@@ -254,6 +256,8 @@ def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys,
 
     def process(command, env):
         assert command[command.index("--codec") + 1] == codec
+        cut_args = [arg for arg in command if arg.startswith("--cut")]
+        assert cut_args == (["--cut=1.0-2.5, 3-4"] if bundled_fonts else [])
         if bundled_fonts:
             assert command[command.index("--fonts-dir") + 1] == str(tmp_path / "fonts")
         else:
@@ -409,6 +413,25 @@ def test_render_config_import_error_is_recorded_without_raw_exception(tmp_path, 
     assert "private diagnostic" not in caplog.text
 
 
+def test_invalid_render_cut_fails_before_staging_or_launch(tmp_path, monkeypatch):
+    cells = _sheet_row(Status.AWAITING_RENDER) + [""] * 4 + ["3-2"]
+    ws = Mock()
+    ws.row_values.return_value = cells
+    colab = Mock()
+    copy = Mock()
+    monkeypatch.setattr(colab_worker, "_copy", copy)
+
+    assert colab_worker.process_row(
+        colab, Mock(), ws, QueueRow.from_sheet_row(2, cells),
+        worker_dir=tmp_path, work_dir=tmp_path, raw_remote="gdrive:fixtures/01_raw/",
+    ) == 1
+    copy.assert_not_called()
+    colab.execute.assert_not_called()
+    updates = {update["range"]: update["values"][0][0] for update in ws.batch_update.call_args.args[0]}
+    assert updates["B2"] == Status.ERROR
+    assert "カット区間" in updates["N2"]
+
+
 @pytest.mark.parametrize(
     ("status", "result_status", "output", "folder", "task", "render_gpu", "expected_gpu", "expected_high_mem", "runtime"),
     [
@@ -433,6 +456,8 @@ def test_publish_staged_result(
         monkeypatch.delenv("COLAB_RENDER_HIGH_MEM", raising=False)
     caplog.set_level("INFO", logger=colab_worker.__name__)
     cells = _sheet_row(status)
+    cuts = "1.0-2.5"
+    cells += [""] * 4 + [cuts]
     ws = Mock()
     ws.row_values.return_value = cells
     spreadsheet = Mock()
@@ -456,13 +481,16 @@ def test_publish_staged_result(
         assert gpu == expected_gpu
         assert high_mem is expected_high_mem
         with zipfile.ZipFile(bundle) as archive:
-            assert json.loads(archive.read("job.json"))["task"] == task
+            job = json.loads(archive.read("job.json"))
+            assert job["task"] == task
+            assert job.get("cuts") == (cuts if task == "render" else None)
             assert all(not name.endswith((".env", "service_account.json", "rclone.conf"))
                        for name in archive.namelist())
             assert ("sub.srt" in archive.namelist()) == (task == "render")
             font_members = {name for name in archive.namelist() if name.startswith("fonts/")}
             assert font_members == ({"fonts/subtitle.ttf", "fonts/subtitle.otf"} if task == "render" else set())
             assert "src/clip_pipeline/ass.py" in archive.namelist()
+            assert "src/clip_pipeline/cuts.py" in archive.namelist()
         result.write_bytes(b"output")
 
     monkeypatch.setattr(colab_worker, "_copy", copy)

@@ -5,7 +5,7 @@ YouTube 切り抜き動画の取得・文字起こし・字幕校正・焼き込
 ## 全体アーキテクチャ
 
 1. **管理キュー（Google スプレッドシート `動画切り抜き管理表`）**
-   - `キュー` タブ（A〜N 列）でリクエストとステータスを一元管理
+   - `キュー` タブ（A〜O 列）でリクエスト・カット区間・ステータスを一元管理
    - `用語辞書` タブ（A 列: 正表記）で Whisper の `initial_prompt` 用語を管理
 2. **取得ワーカー（Raspberry Pi / `systemd timer` 5分おき）**
    - `src/clip_pipeline/pi_worker.py`（エントリーポイント `pi/poll_worker.py`）
@@ -16,7 +16,7 @@ YouTube 切り抜き動画の取得・文字起こし・字幕校正・焼き込
    - 焼き込みは Pi のタイマーから Colab を起動し、既定で High-RAM CPU ランタイム（8 vCPU）を使って `焼き込み待ち` のジョブを処理
    - 開発・検証・フォールバック用のローカル GPU CLI（RTX 4060 Ti 8GB 対応）: `clip-gpu` / `clip-transcribe` / `clip-render`
    - 現行 Colab ノートブック（フォールバック用）: `colab/clip_pipeline_prod.ipynb`
-   - 共通ロジック: `src/clip_pipeline/{schema,sheets,presets,srt,ass,render,runtime,transcribe,render_cli,mask_preview,cli}.py`
+   - 共通ロジック: `src/clip_pipeline/{schema,sheets,presets,srt,ass,cuts,render,runtime,transcribe,render_cli,mask_preview,cli}.py`
 
 ## ディレクトリ構成
 
@@ -33,7 +33,8 @@ video-clip-pipeline/
 │   ├── presets.py                 # mask_presets.yaml ローダー
 │   ├── srt.py                     # SRT フォーマット生成
 │   ├── ass.py                     # タグ付き SRT → 4 スタイル ASS 変換・句読点正規化
-│   ├── render.py                  # ffmpeg 焼き込み・ぼかし・比率変換コマンド生成
+│   ├── cuts.py                    # カット区間パース・残存区間算出・字幕時刻自動シフト
+│   ├── render.py                  # ffmpeg 焼き込み・ぼかし・カット結合・比率変換コマンド生成
 │   └── pi_worker.py               # Raspberry Pi ポーリングワーカー本体
 ├── pi/
 │   └── poll_worker.py             # Pi の systemd から呼ばれる互換エントリーポイント
@@ -82,9 +83,10 @@ clip-gpu run
 clip-transcribe --clip-id test_001 --force
 clip-render --clip-id test_001 --force
 
-# シート非接続の単発ファイル処理
+# シート非接続の単発ファイル処理（--cut で間延び区間カット＋字幕時刻自動シフトも指定可）
 clip-transcribe --input .\sample.mp4 --output .\sample.srt
 clip-render --input .\sample.mp4 --srt .\sample.srt --aspect 16:9 --mask IIDX --out-dir .\out
+clip-render --input .\sample.mp4 --srt .\sample.srt --aspect 16:9 --mask IIDX --cut "00:11.5-00:14.5, 00:17.7-00:21.3" --out-dir .\out
 
 # マスク座標の目視確認 PNG 出力（Colab セル 2 相当）
 clip-gpu preview-mask test_001_raw.mp4 --timestamp 00:00:10 --mask IIDX

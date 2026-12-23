@@ -47,6 +47,7 @@ def _row(row_idx: int, clip_id: str, status: str, **overrides: str) -> QueueRow:
         public_text=overrides.get("public_text", ""),
         updated_at=overrides.get("updated_at", ""),
         error_detail=overrides.get("error_detail", ""),
+        cuts=overrides.get("cuts", ""),
     )
 
 
@@ -314,6 +315,25 @@ def test_render_clip_dry_run_and_validation(tmp_path: Path) -> None:
     assert not srt.with_suffix(".ass").exists()
 
 
+def test_cut_dry_run_skips_probe_and_rejects_ass(tmp_path, monkeypatch):
+    raw = tmp_path / "example.mp4"
+    srt = tmp_path / "example.srt"
+    raw.touch()
+    srt.touch()
+
+    def unexpected_probe(_):
+        pytest.fail("Dry-run called ffprobe")
+
+    monkeypatch.setattr(render_cli, "probe_media_info", unexpected_probe)
+    kwargs = dict(clip_id="clip", raw_path=raw, out_dir=tmp_path, config=load_render_config(),
+                  cuts="1-2", dry_run=True)
+    _, _, command = render_clip(srt_path=srt, **kwargs)
+    graph = command[command.index("-filter_complex") + 1]
+    assert "trim=start=2.000,setpts=" in graph
+    with pytest.raises(ValueError, match=r"カット指定は \.srt 字幕と併用"):
+        render_clip(srt_path=srt.with_suffix(".ASS"), **kwargs)
+
+
 @pytest.mark.parametrize("extension", [".srt", ".ASS"])
 def test_render_clip_stages_ass_and_uses_explicit_fonts(tmp_path, monkeypatch, extension):
     raw = tmp_path / "raw.mp4"
@@ -351,7 +371,7 @@ def test_render_clip_stages_ass_and_uses_explicit_fonts(tmp_path, monkeypatch, e
     assert output.read_bytes() == b"rendered"
 
 
-def test_render_cli_forwards_font_and_punctuation_flags(tmp_path, monkeypatch):
+def test_render_cli_forwards_font_punctuation_and_cut_flags(tmp_path, monkeypatch):
     raw = tmp_path / "example.mp4"
     srt = tmp_path / "example.srt"
     fonts = tmp_path / "custom fonts"
@@ -364,18 +384,39 @@ def test_render_cli_forwards_font_and_punctuation_flags(tmp_path, monkeypatch):
         assert kwargs["srt_path"] == srt
         assert kwargs["fonts_dir"] == fonts
         assert kwargs["normalize_punctuation"] is False
+        assert kwargs["cuts"] == "1-2, 3-4"
         return "out.mp4", tmp_path / "out.mp4", []
 
     monkeypatch.setattr(render_cli, "render_clip", render)
     assert render_cli.main([
         "--input", str(raw), "--srt", str(srt), "--fonts-dir", str(fonts), "--no-normalize-punctuation",
+        "--cut", "1-2, 3-4",
     ]) == 0
+
+
+@pytest.mark.parametrize(("args", "expected"), [([], "1-2"), (["--cut", "3-4"], "3-4"), (["--cut="], "")])
+def test_render_sheet_cut_with_cli_override(tmp_path, monkeypatch, args, expected):
+    paths = SimpleNamespace(raw_dir=tmp_path, srt_dir=tmp_path, out_dir=tmp_path, ensure_dirs=lambda: None)
+    monkeypatch.setattr(render_cli.LocalSettings, "from_env", lambda **_: SimpleNamespace(
+        render_video_codec="libx264", render_preset="fast", render_crf=20, subtitle_font_name=None,
+        spreadsheet_id="example-sheet", service_account_json="fixture.json", paths=paths,
+    ))
+    monkeypatch.setattr(render_cli, "open_queue_worksheet", lambda *_: (SimpleNamespace(title="Queue"), None))
+    monkeypatch.setattr(render_cli, "get_queue_rows", lambda _: [_row(2, "clip", Status.AWAITING_RENDER, cuts="1-2")])
+
+    def render(**kwargs):
+        assert kwargs["cuts"] == expected
+        return "out.mp4", tmp_path / "out.mp4", []
+
+    monkeypatch.setattr(render_cli, "render_clip", render)
+    assert render_cli.main(["--dry-run", *args]) == 0
 
 
 def test_run_command_forwards_render_flags(tmp_path, monkeypatch):
     def render(args):
         assert args.fonts_dir == tmp_path
         assert args.no_normalize_punctuation is True
+        assert args.cut is None
         return 0
 
     monkeypatch.setattr(cli, "run_transcribe", lambda _: 0)

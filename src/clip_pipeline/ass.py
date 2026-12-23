@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from clip_pipeline.cuts import TimeRange, shift_cues
 from clip_pipeline.presets import AspectStyle, RenderConfig, SubtitleStyle
 
 _SRT_TIME = r"\d+:\d{2}:\d{2}[,.]\d{3}"
@@ -88,6 +90,7 @@ def srt_to_ass(
     config: RenderConfig,
     aspect: str = "16:9",
     normalize_punctuation: bool | None = None,
+    cut_ranges: Sequence[TimeRange] | None = None,
 ) -> str:
     aspect_key = aspect or "16:9"
     if aspect_key not in config.aspects:
@@ -121,7 +124,10 @@ def srt_to_ass(
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ])
-    for cue in parse_srt(srt_text):
+    cues = parse_srt(srt_text)
+    if cut_ranges:
+        cues = shift_cues(cues, cut_ranges)
+    for cue in cues:
         style_key, text = extract_style_tag(cue.text, config)
         if normalize_punctuation:
             text = normalize_subtitle_text(text)
@@ -142,11 +148,13 @@ def convert_srt_file_to_ass(
     config: RenderConfig,
     aspect: str = "16:9",
     normalize_punctuation: bool | None = None,
+    cut_ranges: Sequence[TimeRange] | None = None,
 ) -> None:
     ass = srt_to_ass(
         srt_path.read_text(encoding="utf-8-sig"),
         config=config,
         aspect=aspect,
         normalize_punctuation=normalize_punctuation,
+        cut_ranges=cut_ranges,
     )
     ass_path.write_text(ass, encoding="utf-8", newline="\n")

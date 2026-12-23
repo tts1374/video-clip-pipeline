@@ -161,6 +161,8 @@ def run_job() -> None:
         ]
         if has_fonts:
             command.extend(["--fonts-dir", str(fonts_dir)])
+        if job.get("cuts"):
+            command.append(f"--cut={job['cuts']}")
 
     print("CLIP_JOB_STAGE processing", flush=True)
     _run_processing([sys.executable, "-m", *command], env)

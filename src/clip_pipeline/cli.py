@@ -40,10 +40,11 @@ def run_status(args: argparse.Namespace) -> int:
         print(f"Status counts: {summary}")
     for r in rows:
         err_suffix = f" | err={r.error_detail}" if r.error_detail else ""
+        cut_suffix = f" | cuts={r.cuts}" if r.cuts else ""
         print(
             f"  [Row {r.row_idx}] {r.clip_id} | {r.status} | aspect={r.aspect or '16:9'} "
             f"| mask={r.mask or 'なし'} | raw={r.raw_file or '-'} | srt={r.srt_file or '-'} "
-            f"| out={r.out_file or '-'}{err_suffix}"
+            f"| out={r.out_file or '-'}{err_suffix}{cut_suffix}"
         )
     return 0
 
@@ -83,6 +84,7 @@ def run_all_stages(args: argparse.Namespace) -> int:
         out_dir=None,
         aspect="16:9",
         mask="なし",
+        cut=None,
         verbose=args.verbose,
     )
     rc_t = run_transcribe(t_args)

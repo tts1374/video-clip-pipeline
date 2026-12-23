@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import math
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,7 @@ import time
 from pathlib import Path
 
 from clip_pipeline.ass import convert_srt_file_to_ass
+from clip_pipeline.cuts import parse_cut_ranges
 from clip_pipeline.presets import RenderConfig, load_render_config
 from clip_pipeline.render import build_render_command
 from clip_pipeline.runtime import (
@@ -50,6 +53,23 @@ def select_render_rows(
     return selected
 
 
+def probe_media_info(video_path: Path) -> tuple[int | None, bool]:
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+            "-of", "json", str(video_path),
+        ],
+        check=True, capture_output=True, encoding="utf-8",
+    )
+    media = json.loads(result.stdout)
+    has_audio = any(stream.get("codec_type") == "audio" for stream in media.get("streams", []))
+    try:
+        duration = float(media.get("format", {}).get("duration", "nan"))
+    except (TypeError, ValueError):
+        duration = math.nan
+    return (round(duration * 1000) if math.isfinite(duration) else None), has_audio
+
+
 def render_clip(
     *,
     clip_id: str,
@@ -65,7 +85,12 @@ def render_clip(
     dry_run: bool = False,
     fonts_dir: Path | None = None,
     normalize_punctuation: bool | None = None,
+    cuts: str | None = None,
 ) -> tuple[str, Path, list[str]]:
+    cut_ranges = parse_cut_ranges(cuts)
+    is_ass = srt_path.suffix.lower() == ".ass"
+    if cut_ranges and is_ass:
+        raise ValueError("カット指定は .srt 字幕と併用してください")
     if not raw_path.is_file():
         raise FileNotFoundError(f"素材ファイルが見つかりません: {raw_path}")
     if not srt_path.is_file():
@@ -76,7 +101,6 @@ def render_clip(
         configured_fonts = config.resolved_fonts_dir()
         if configured_fonts.is_dir():
             fonts_dir = configured_fonts
-    is_ass = srt_path.suffix.lower() == ".ass"
 
     if dry_run:
         out_name, cmd = build_render_command(
@@ -91,9 +115,11 @@ def render_clip(
             preset=resolved_preset,
             crf=crf,
             fonts_dir=fonts_dir,
+            cut_ranges=cut_ranges,
         )
         return out_name, out_dir / out_name, cmd
 
+    duration_ms, has_audio = probe_media_info(raw_path) if cut_ranges else (None, True)
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="clip_render_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -104,6 +130,7 @@ def render_clip(
             convert_srt_file_to_ass(
                 srt_path, tmp_ass, config=config, aspect=aspect,
                 normalize_punctuation=normalize_punctuation,
+                cut_ranges=cut_ranges,
             )
 
         out_name, cmd = build_render_command(
@@ -118,6 +145,9 @@ def render_clip(
             preset=resolved_preset,
             crf=crf,
             fonts_dir=fonts_dir,
+            cut_ranges=cut_ranges,
+            duration_ms=duration_ms,
+            has_audio=has_audio,
         )
         logger.info("FFmpeg 実行: %s", format_cmd(cmd))
         res = subprocess.run(
@@ -167,6 +197,7 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out-dir", type=Path, default=None, help="--input 使用時の出力ディレクトリ")
     parser.add_argument("--aspect", default="16:9", help="--input 使用時の出力比率 (16:9 / 9:16)")
     parser.add_argument("--mask", default="なし", help="--input 使用時のマスクプリセット名 (なし / IIDX 等)")
+    parser.add_argument("--cut", default=None, help='カット区間（例: "00:11.5-00:14.5, 00:18.0-00:21.2"）')
     parser.add_argument("-v", "--verbose", action="store_true", help="詳細ログを表示")
 
 
@@ -193,6 +224,8 @@ def run_render(args: argparse.Namespace) -> int:
         out_dir = args.out_dir.resolve() if args.out_dir is not None else raw_path.parent
         clip_id = (args.clip_id[0] if args.clip_id else raw_path.stem.removesuffix("_raw"))
 
+        if args.cut:
+            logger.info("カット区間: %s", args.cut)
         t0 = time.monotonic()
         out_name, final_path, cmd = render_clip(
             clip_id=clip_id,
@@ -208,6 +241,7 @@ def run_render(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             fonts_dir=args.fonts_dir,
             normalize_punctuation=False if args.no_normalize_punctuation else None,
+            cuts=args.cut,
         )
         if args.dry_run:
             print(f"[DRY-RUN] 単発焼き込み: {final_path}")
@@ -250,13 +284,16 @@ def run_render(args: argparse.Namespace) -> int:
     for row in targets:
         aspect = row.aspect or "16:9"
         mask_key = row.mask or "なし"
+        cuts = args.cut if args.cut is not None else row.cuts
+        cut_suffix = f" | カット区間={cuts}" if cuts else ""
         logger.info(
-            "[Row %d] %s | 比率=%s | マスク=%s | 字幕=%s",
+            "[Row %d] %s | 比率=%s | マスク=%s | 字幕=%s%s",
             row.row_idx,
             row.clip_id,
             aspect,
             mask_key,
             row.srt_file,
+            cut_suffix,
         )
         t0 = time.monotonic()
         try:
@@ -284,6 +321,7 @@ def run_render(args: argparse.Namespace) -> int:
                 dry_run=args.dry_run,
                 fonts_dir=args.fonts_dir,
                 normalize_punctuation=False if args.no_normalize_punctuation else None,
+                cuts=cuts,
             )
 
             if args.dry_run:

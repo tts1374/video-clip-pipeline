@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
+from clip_pipeline.cuts import TimeRange, compute_keep_ranges
 from clip_pipeline.presets import RenderConfig, default_render_config
+
+CUT_AUDIO_FADE_SEC = 0.015
 
 
 def escape_ffmpeg_filter_path(path: str | Path) -> str:
@@ -17,6 +21,43 @@ def escape_ffmpeg_filter_path(path: str | Path) -> str:
         .replace("[", r"\[")
         .replace("]", r"\]")
     )
+
+
+def _cut_filters(
+    keeps: Sequence[tuple[int, int | None]], has_audio: bool, audio_fade_sec: float,
+) -> tuple[list[str], str, str]:
+    filters = []
+    concat_inputs = []
+    for i, (start_ms, end_ms) in enumerate(keeps):
+        trim = f"start={start_ms / 1000:.3f}"
+        if end_ms is not None:
+            trim += f":end={end_ms / 1000:.3f}"
+        video = f"[v_seg_{i}]"
+        filters.append(f"[0:v]trim={trim},setpts=PTS-STARTPTS{video}")
+        concat_inputs.append(video)
+        if has_audio:
+            audio = f"[a_seg_{i}]"
+            chain = f"[0:a]atrim={trim},asetpts=PTS-STARTPTS"
+            seg_dur = None if end_ms is None else (end_ms - start_ms) / 1000
+            fade = audio_fade_sec if seg_dur is None else min(audio_fade_sec, seg_dur / 2)
+            if fade > 0:
+                # An odd millisecond keep can need a half-millisecond fade.
+                fade_time = f"{fade:.4f}".removesuffix("0")
+                if i > 0:
+                    chain += f",afade=t=in:st=0:d={fade_time}"
+                if i < len(keeps) - 1 and seg_dur is not None:
+                    fade_start = f"{seg_dur - fade:.4f}".removesuffix("0")
+                    chain += f",afade=t=out:st={fade_start}:d={fade_time}"
+            filters.append(chain + audio)
+            concat_inputs.append(audio)
+
+    audio_out = "[a_seg_0]" if has_audio else ""
+    if len(keeps) == 1:
+        return filters, "[v_seg_0]", audio_out
+
+    audio_out = "[a_cut]" if has_audio else ""
+    filters.append(f"{''.join(concat_inputs)}concat=n={len(keeps)}:v=1:a={int(has_audio)}[v_cut]{audio_out}")
+    return filters, "[v_cut]", audio_out
 
 
 def build_render_command(
@@ -32,6 +73,10 @@ def build_render_command(
     preset: str = "fast",
     crf: int = 20,
     fonts_dir: str | Path | None = None,
+    cut_ranges: Sequence[TimeRange] | None = None,
+    duration_ms: int | None = None,
+    has_audio: bool = True,
+    audio_fade_sec: float = CUT_AUDIO_FADE_SEC,
 ) -> tuple[str, list[str]]:
     cfg = config or default_render_config()
 
@@ -84,16 +129,35 @@ def build_render_command(
         encode_args.extend(["-rc", "vbr", "-cq", str(crf), "-b:v", "0"])
     else:
         encode_args.extend(["-cq", str(crf)])
-    encode_args.extend(["-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart"])
+    video_in = "[0:v]"
+    if cut_ranges:
+        keeps = compute_keep_ranges(cut_ranges, duration_ms=duration_ms)
+        cut_filters, video_in, audio_out = _cut_filters(keeps, has_audio, audio_fade_sec)
 
     if mask_rect is not None:
         mx, my, mw, mh = mask_rect
         filter_complex = (
-            f"[0:v]split[base][blur_src];"
+            f"{video_in}split[base][blur_src];"
             f"[blur_src]crop={mw}:{mh}:{mx}:{my},boxblur={cfg.blur_radius}:{cfg.blur_power}[blurred];"
             f"[base][blurred]overlay={mx}:{my}[v_masked];"
             f"[v_masked]{post_chain}[v_out]"
         )
+
+    if cut_ranges:
+        cut_filters.append(filter_complex if mask_rect is not None else f"{video_in}{post_chain}[v_out]")
+        audio_map = ["-map", audio_out] if has_audio else []
+        audio_encode = ["-c:a", "aac", "-b:a", "192k"] if has_audio else []
+        return out_name, [
+            "ffmpeg", "-y",
+            "-i", str(raw_path),
+            "-filter_complex", ";".join(cut_filters),
+            "-map", "[v_out]", *audio_map,
+            *encode_args, "-pix_fmt", "yuv420p", *audio_encode, "-movflags", "+faststart",
+            out_path,
+        ]
+
+    encode_args.extend(["-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart"])
+    if mask_rect is not None:
         cmd = [
             "ffmpeg", "-y",
             "-i", str(raw_path),
