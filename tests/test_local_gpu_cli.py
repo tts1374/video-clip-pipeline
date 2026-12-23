@@ -326,8 +326,14 @@ def test_cut_dry_run_skips_probe_and_rejects_ass(tmp_path, monkeypatch):
         pytest.fail("Dry-run called ffprobe")
 
     monkeypatch.setattr(render_cli, "probe_media_info", unexpected_probe)
-    kwargs = dict(clip_id="clip", raw_path=raw, out_dir=tmp_path, config=load_render_config(),
-                  cuts="1-2", dry_run=True)
+    kwargs = {
+        "clip_id": "clip",
+        "raw_path": raw,
+        "out_dir": tmp_path,
+        "config": load_render_config(),
+        "cuts": "1-2",
+        "dry_run": True,
+    }
     _, _, command = render_clip(srt_path=srt, **kwargs)
     graph = command[command.index("-filter_complex") + 1]
     assert "trim=start=2.000,setpts=" in graph

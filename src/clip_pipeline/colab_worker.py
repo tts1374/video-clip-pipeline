@@ -249,7 +249,7 @@ def process_row(
                 if exc.name == "yaml":
                     raise RuntimeError("Pi のワーカー環境に PyYAML がありません") from None
                 raise RuntimeError("焼き込み設定の読み込みに必要な Python モジュールがありません") from None
-            except Exception:
+            except Exception:  # noqa: BLE001
                 raise RuntimeError("焼き込み設定を読み込めませんでした (mask_presets.yaml)") from None
             if aspect not in presets.aspects or aspect not in {"16:9", "9:16"}:
                 raise ValueError("未対応の出力比率です")

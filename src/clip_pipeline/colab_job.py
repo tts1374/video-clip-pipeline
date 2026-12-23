@@ -22,10 +22,10 @@ ERROR_SUMMARY_LIMIT = 240
 ERROR_TAIL_BYTES = 4096
 PROCESSING_FAILED = "Processing command failed"
 JOB_ERROR_REASONS = (
-    (r"cannot load (?:libcuda|libnvidia-encode)|no capable devices|unsupported device"
-     r"|driver does not support.*nvenc|NVENC unavailable", "NVENC unavailable"),
-    (r"InitializeEncoder failed|OpenEncodeSessionEx failed|error (?:while )?opening encoder"
-     r"|could not open encoder|encoder initialization failed", "Encoder initialization failed"),
+    ((r"cannot load (?:libcuda|libnvidia-encode)|no capable devices|unsupported device"
+      r"|driver does not support.*nvenc|NVENC unavailable"), "NVENC unavailable"),
+    ((r"InitializeEncoder failed|OpenEncodeSessionEx failed|error (?:while )?opening encoder"
+      r"|could not open encoder|encoder initialization failed"), "Encoder initialization failed"),
     (r"out of memory", "Out of memory"),
     (r"no space left on device", "No space left on device"),
     (r"permission denied", "Permission denied"),

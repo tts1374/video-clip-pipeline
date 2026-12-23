@@ -324,8 +324,11 @@ def test_processing_emits_only_safe_stderr_or_stdout_tail(capsys, stderr, stdout
     ("operation", "stdout", "stderr", "expected"),
     [
         (
-            "exec", "CLIP_JOB_STAGE processing\nCLIP_JOB_ERROR FFmpeg failed\n"
-            "CLIP_JOB_ERROR Encoder initialization failed Authorization: Bearer synthetic-secret\n",
+            "exec",
+            (
+                "CLIP_JOB_STAGE processing\nCLIP_JOB_ERROR FFmpeg failed\n"
+                "CLIP_JOB_ERROR Encoder initialization failed Authorization: Bearer synthetic-secret\n"
+            ),
             "Connection was lost https://example.invalid/?token=secret",
             "exit=1, stage=processing, reason=Encoder initialization failed",
         ),
