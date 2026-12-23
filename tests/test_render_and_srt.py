@@ -34,13 +34,13 @@ def test_empty_se_events_keep_exact_legacy_command():
 
 
 def test_single_se_uses_complex_graph_with_aac():
-    command = _se_command(SoundEffectEvent(0, "don", Path("se/don.wav"), -8))
+    command = _se_command(SoundEffectEvent(0, "pop", Path("se/pop.wav"), -18))
     graph = command[command.index("-filter_complex") + 1]
-    assert command[2:6] == ["-i", "raw.mp4", "-i", str(Path("se/don.wav"))]
+    assert command[2:6] == ["-i", "raw.mp4", "-i", str(Path("se/pop.wav"))]
     assert "-vf" not in command
     assert "[0:v]ass='sub.ass'[v_out]" in graph
     assert "[1:a]aresample=48000,aformat=channel_layouts=stereo[se_src_0]" in graph
-    assert "[se_src_0]volume=-8dB[se_0]" in graph
+    assert "[se_src_0]volume=-18dB[se_0]" in graph
     assert "[0:a][se_0]amix=inputs=2:duration=first:dropout_transition=0:normalize=0," in graph
     assert graph.endswith("alimiter=limit=0.95:level=0:latency=1[a_out]")
     assert command[command.index("-map"):][:4] == ["-map", "[v_out]", "-map", "[a_out]"]
@@ -48,26 +48,26 @@ def test_single_se_uses_complex_graph_with_aac():
 
 
 def test_se_inputs_are_deduplicated_and_mixed_after_cut_and_mask():
-    don = Path("se/don.wav")
-    jan = Path("se/jan.m4a")
+    pop = Path("se/pop.wav")
+    whoosh = Path("se/whoosh.m4a")
     command = _se_command(
-        SoundEffectEvent(100, "don", don, -8),
-        SoundEffectEvent(300, "jan", jan, -9),
-        SoundEffectEvent(350, "impact", don, -12.5),
+        SoundEffectEvent(100, "pop", pop, -18),
+        SoundEffectEvent(300, "whoosh", whoosh, -16),
+        SoundEffectEvent(350, "pop", pop, -18),
         cut_ranges=[TimeRange(1000, 2000)], duration_ms=3000, mask_key="IIDX",
     )
     graph = command[command.index("-filter_complex") + 1]
-    assert command[2:8] == ["-i", "raw.mp4", "-i", str(don), "-i", str(jan)]
+    assert command[2:8] == ["-i", "raw.mp4", "-i", str(pop), "-i", str(whoosh)]
     assert "[v_cut]split[base][blur_src]" in graph
     assert "asplit=2[se_src_0][se_src_2]" in graph
-    assert "[se_src_1]volume=-9dB,adelay=300:all=1[se_1]" in graph
-    assert "[se_src_2]volume=-12.5dB,adelay=350:all=1[se_2]" in graph
+    assert "[se_src_1]volume=-16dB,adelay=300:all=1[se_1]" in graph
+    assert "[se_src_2]volume=-18dB,adelay=350:all=1[se_2]" in graph
     assert "[a_cut][se_0][se_1][se_2]amix=inputs=4:duration=first" in graph
 
 
 @pytest.mark.parametrize("count", [1, 2])
 def test_se_with_silent_input(count):
-    events = [SoundEffectEvent(20, "don", Path("don.wav"), -8)] * count
+    events = [SoundEffectEvent(20, "pop", Path("pop.wav"), -18)] * count
     command = _se_command(*events, has_audio=False, duration_ms=1000)
     graph = command[command.index("-filter_complex") + 1]
     assert "[0:a]" not in graph
@@ -114,7 +114,7 @@ def test_load_legacy_config(tmp_path: Path) -> None:
     assert (cfg.aspects["9:16"].play_res_x, cfg.aspects["9:16"].play_res_y) == (1080, 1920)
     assert cfg.resolved_fonts_dir() == default_render_config().resolved_fonts_dir()
     assert cfg.sound_effects == default_render_config().sound_effects
-    assert cfg.se_default_volume_db == -10
+    assert cfg.auto_cut_whoosh is True
 
 
 @pytest.mark.parametrize("config_dir", ["", "config"])

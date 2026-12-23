@@ -54,13 +54,13 @@ def select_render_rows(
     return selected
 
 
-def probe_media_info(video_path: Path) -> tuple[int | None, bool]:
+def probe_media_info(video_path: Path, *, timeout: float | None = None) -> tuple[int | None, bool]:
     result = subprocess.run(
         [
             "ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type",
             "-of", "json", str(video_path),
         ],
-        check=True, capture_output=True, encoding="utf-8",
+        check=True, capture_output=True, encoding="utf-8", timeout=timeout,
     )
     media = json.loads(result.stdout)
     has_audio = any(stream.get("codec_type") == "audio" for stream in media.get("streams", []))
@@ -121,10 +121,10 @@ def render_clip(
     if not dry_run and (cut_ranges or se_cues):
         duration_ms, has_audio = probe_media_info(raw_path)
     se_events = []
-    if se_cues:
+    if enable_se and (se_cues or cut_ranges):
         se_events = resolve_se_events(
             se_cues, config, se_dir if se_dir is not None else config.resolved_se_dir(),
-            cut_ranges=cut_ranges, duration_ms=duration_ms,
+            cut_ranges=cut_ranges, duration_ms=duration_ms, estimate_cut_whoosh=dry_run,
         )
     limiter_latency = not se_events or _supports_limiter_latency()
 
@@ -241,7 +241,7 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
 
 def add_se_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--se-dir", type=Path, default=None, help="効果音ファイルのディレクトリ")
-    parser.add_argument("--no-se", action="store_true", help="効果音タグを字幕から除き、音声を追加しない")
+    parser.add_argument("--no-se", action="store_true", help="効果音タグを字幕から除き、手動・自動の効果音を無効にする")
 
 
 def run_render(args: argparse.Namespace) -> int:

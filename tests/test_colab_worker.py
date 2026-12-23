@@ -241,7 +241,7 @@ def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys,
         archive.writestr("se/README.md", "")
         archive.writestr("se/directory.mp3/", "")
         if bundled_se:
-            archive.writestr("se/don.FLAC", b"audio")
+            archive.writestr("se/whoosh.FLAC", b"audio")
         if bundled_fonts:
             archive.writestr("fonts/subtitle.ttf", b"font")
 
@@ -267,10 +267,7 @@ def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys,
             assert command[command.index("--fonts-dir") + 1] == str(tmp_path / "fonts")
         else:
             assert "--fonts-dir" not in command
-        if bundled_se:
-            assert command[command.index("--se-dir") + 1] == str(tmp_path / "se")
-        else:
-            assert "--se-dir" not in command
+        assert command[command.index("--se-dir") + 1] == str(tmp_path / "se")
         output = tmp_path / "render" / "clip.mp4"
         output.parent.mkdir()
         output.write_bytes(b"mp4")
@@ -446,7 +443,8 @@ def test_invalid_render_cut_fails_before_staging_or_launch(tmp_path, monkeypatch
 
 @pytest.mark.parametrize(("tag", "message"), [
     ("[se:unknown]", "未定義の効果音タグ"),
-    ("[se:ドン]", "効果音 don のファイルが見つかりません"),
+    ("[se:ポップ]", "効果音 pop のファイルが見つかりません"),
+    ("[se:シュッ]", "効果音 whoosh のファイルが見つかりません"),
 ])
 def test_render_se_failures_are_recorded_before_launch(tmp_path, monkeypatch, tag, message):
     cells = _sheet_row(Status.AWAITING_RENDER)
@@ -472,28 +470,38 @@ def test_render_se_failures_are_recorded_before_launch(tmp_path, monkeypatch, ta
     assert str(tmp_path) not in updates["N2"]
 
 
-@pytest.mark.parametrize("subtitle_ext", [".srt", ".ass"])
-def test_render_staging_bundles_only_required_se(tmp_path, monkeypatch, subtitle_ext):
+@pytest.mark.parametrize(("subtitle_ext", "cuts", "auto", "has_whoosh", "probe_fails", "expected"), [
+    (".ass", "", True, True, False, []),
+    (".srt", "0-0.5, 0.6-0.65", True, True, False, ["se/pop.wav", "se/whoosh.ogg"]),
+    (".srt", "0-0.5, 0.9-1.5", True, True, False, ["se/pop.wav"]),
+    (".srt", "0-0.5, 0.6-0.65", False, True, False, ["se/pop.wav"]),
+    (".srt", "0-0.5, 0.6-0.65", True, False, False, ["se/pop.wav"]),
+    (".srt", "0-0.5, 0.6-0.65", True, True, True, ["se/pop.wav", "se/whoosh.ogg"]),
+], ids=["ass", "automatic", "no-joins", "auto-off", "missing", "unknown-duration"])
+def test_render_staging_bundles_only_required_se(
+    tmp_path, monkeypatch, caplog, subtitle_ext, cuts, auto, has_whoosh, probe_fails, expected,
+):
     cells = _sheet_row(Status.AWAITING_RENDER)
     cells[9] = f"test_001{subtitle_ext}"
-    if subtitle_ext == ".srt":
-        cells += [""] * 4 + ["0-0.5"]
+    cells += [""] * 4 + [cuts]
     ws = Mock()
     ws.row_values.return_value = cells
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "mask_presets.yaml").write_text(
-        "sound_effects: {se_dir: sound-files}", encoding="utf-8",
+        f"sound_effects:\n  se_dir: sound-files\n  auto_cut_whoosh: {str(auto).lower()}\n", encoding="utf-8",
     )
     assets = tmp_path / "sound-files"
     assets.mkdir()
-    for name in ("don.mp3", "don.wav", "pikon.ogg", "jan.m4a", ".env", "service_account.json"):
+    for name in ("pop.mp3", "pop.wav", "unused.m4a", ".env", "service_account.json"):
         (assets / name).write_bytes(b"fixture")
+    if has_whoosh:
+        (assets / "whoosh.ogg").write_bytes(b"fixture")
 
     def copy(source, dest, _operation):
         if source.endswith(subtitle_ext):
             Path(dest).write_text(
-                "1\n00:00:00,100 --> 00:00:00,200\n[se:chin]\n\n"
-                "2\n00:00:00,700 --> 00:00:00,800\n[se:don][強調][se:PiKoN][se:don] テキスト\n",
+                "1\n00:00:00,100 --> 00:00:00,200\n[se:whoosh]\n\n"
+                "2\n00:00:00,700 --> 00:00:00,800\n[se:pop][強調][se:PoP] テキスト\n",
                 encoding="utf-8",
             )
         elif source.endswith("_raw.mp4"):
@@ -502,7 +510,6 @@ def test_render_staging_bundles_only_required_se(tmp_path, monkeypatch, subtitle
     def execute(_directory, bundle, result, **_kwargs):
         with zipfile.ZipFile(bundle) as archive:
             names = archive.namelist()
-            expected = ["se/don.wav", "se/pikon.ogg"] if subtitle_ext == ".srt" else []
             assert sorted(name for name in names if name.startswith("se/")) == expected
             assert "src/clip_pipeline/se.py" in names
             assert f"sub{subtitle_ext}" in names
@@ -511,11 +518,23 @@ def test_render_staging_bundles_only_required_se(tmp_path, monkeypatch, subtitle
                 assert json.loads(archive.read("job.json"))["subtitle"] == "sub.ass"
         result.write_bytes(b"mp4")
 
+    def probe(raw, *, timeout):
+        assert raw.is_file()
+        assert timeout == 30
+        if probe_fails:
+            raise subprocess.CalledProcessError(1, ["ffprobe"], stderr="synthetic-token")
+        return 1000, True
+
+    probe_media = Mock(side_effect=probe)
     monkeypatch.setattr(colab_worker, "_copy", copy)
+    monkeypatch.setattr(colab_worker, "probe_media_info", probe_media)
     assert colab_worker.process_row(
         SimpleNamespace(execute=execute), Mock(), ws, QueueRow.from_sheet_row(2, cells),
         worker_dir=tmp_path, work_dir=tmp_path, raw_remote="gdrive:fixtures/01_raw/",
     ) == 0
+    assert probe_media.call_count == (1 if cuts and auto else 0)
+    assert ("自動効果音をスキップ" in caplog.text) is (not has_whoosh)
+    assert "synthetic-token" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -548,6 +567,7 @@ def test_publish_staged_result(
     ws.row_values.return_value = cells
     spreadsheet = Mock()
     monkeypatch.setattr(colab_worker, "load_dictionary_terms", lambda _: ["用語"])
+    monkeypatch.setattr(colab_worker, "probe_media_info", lambda *_args, **_kwargs: (3000, True))
     worker_dir = tmp_path / "worker"
     (worker_dir / "config").mkdir(parents=True)
     (worker_dir / "config" / "mask_presets.yaml").write_text("{}", encoding="utf-8")

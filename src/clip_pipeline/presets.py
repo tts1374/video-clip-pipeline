@@ -50,11 +50,8 @@ class SoundEffectPreset:
 
 def _default_sound_effects() -> dict[str, SoundEffectPreset]:
     return {
-        "don": SoundEffectPreset("don", ("ドン", "don"), "don", -8.0),
-        "pikon": SoundEffectPreset("pikon", ("ピコン", "pikon"), "pikon"),
-        "chin": SoundEffectPreset("chin", ("チーン", "chin"), "chin"),
-        "tsukkomi": SoundEffectPreset("tsukkomi", ("ツッコミ", "バシッ", "tsukkomi"), "tsukkomi", -9.0),
-        "jan": SoundEffectPreset("jan", ("ジャン", "ジャジャン", "jan"), "jan", -9.0),
+        "pop": SoundEffectPreset("pop", ("ポップ", "pop"), "pop", -18.0),
+        "whoosh": SoundEffectPreset("whoosh", ("シュッ", "whoosh"), "whoosh", -16.0),
     }
 
 
@@ -95,8 +92,8 @@ class RenderConfig:
     normalize_punctuation: bool = True
     config_path: Path | None = field(default=None, repr=False, compare=False)
     se_dir: Path | None = None
-    se_default_volume_db: float = -10.0
     sound_effects: dict[str, SoundEffectPreset] = field(default_factory=_default_sound_effects)
+    auto_cut_whoosh: bool = True
 
     def __post_init__(self) -> None:
         if not self.styles:
@@ -255,12 +252,13 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
     font_name_windows = str(raw_win_font) if raw_win_font else None
 
     se = raw.get("sound_effects") or {}
-    se_default_volume = float(se.get("default_volume_db", fallback.se_default_volume_db))
-    sound_effects = fallback.sound_effects.copy()
-    for key, preset in (se.get("presets") or {}).items():
-        key = str(key)
-        preset = preset or {}
-        base = sound_effects.get(key, SoundEffectPreset(key, (key,), key, se_default_volume))
+    raw_effects = se.get("presets") or {}
+    auto_cut_whoosh = se.get("auto_cut_whoosh", fallback.auto_cut_whoosh)
+    if not isinstance(auto_cut_whoosh, bool):
+        raise TypeError("sound_effects.auto_cut_whoosh must be a boolean")
+    sound_effects = {}
+    for key, base in fallback.sound_effects.items():
+        preset = raw_effects.get(key) or {}
         sound_effects[key] = replace(
             base,
             tags=tuple(str(tag) for tag in preset.get("tags", base.tags)),
@@ -286,6 +284,6 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
         normalize_punctuation=sub.get("normalize_punctuation", fallback.normalize_punctuation),
         config_path=target.resolve(),
         se_dir=Path(se["se_dir"]) if se.get("se_dir") else fallback.se_dir,
-        se_default_volume_db=se_default_volume,
         sound_effects=sound_effects,
+        auto_cut_whoosh=auto_cut_whoosh,
     )
