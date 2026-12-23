@@ -81,25 +81,13 @@ subtitles:
 
 sound_effects:
   se_dir: "se"
-  default_volume_db: -10.0
+  auto_cut_whoosh: true
   presets:
-    don:
-      tags: ["ドン", "don"]
-      file: "don"
-      volume_db: -8.0
-    pikon:
-      tags: ["ピコン", "pikon"]
-      file: "pikon"
-      volume_db: -10.0
-    chin:
-      tags: ["チーン", "chin"]
-      file: "chin"
-      volume_db: -10.0
-    tsukkomi:
-      tags: ["ツッコミ", "バシッ", "tsukkomi"]
-      file: "tsukkomi"
-      volume_db: -9.0
-    jan:
-      tags: ["ジャン", "ジャジャン", "jan"]
-      file: "jan"
-      volume_db: -9.0
+    pop:
+      tags: ["ポップ", "pop"]
+      file: "pop"
+      volume_db: -18.0
+    whoosh:
+      tags: ["シュッ", "whoosh"]
+      file: "whoosh"
+      volume_db: -16.0

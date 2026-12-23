@@ -459,12 +459,12 @@ def test_se_dry_run_validates_srt_and_files_without_ffprobe(tmp_path, monkeypatc
     _, _, disabled = render_clip(**kwargs, enable_se=False)
     assert disabled[disabled.index("-c:a") + 1] == "copy"
 
-    srt.write_text(header + "[強調][se:ドン] Text\n", encoding="utf-8")
-    with pytest.raises(FileNotFoundError, match="don"):
+    srt.write_text(header + "[強調][se:ポップ] Text\n", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="pop"):
         render_clip(**kwargs)
-    (assets / "don.wav").touch()
+    (assets / "pop.wav").touch()
     _, _, cmd = render_clip(**kwargs)
-    assert str(assets / "don.wav") in cmd
+    assert str(assets / "pop.wav") in cmd
     assert "adelay=400:all=1" in cmd[cmd.index("-filter_complex") + 1]
     render_cli.probe_media_info.assert_not_called()
 

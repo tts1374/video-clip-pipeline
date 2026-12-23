@@ -15,8 +15,6 @@ from pathlib import Path
 
 PART_SIZE = 8 * 1024 * 1024
 CONTENT = Path("/content")
-# This script starts standalone, before the package containing se.py is unpacked.
-SUPPORTED_SE_EXTENSIONS = (".wav", ".mp3", ".m4a", ".ogg", ".flac")
 HEARTBEAT_INTERVAL = 20
 ERROR_SUMMARY_LIMIT = 240
 ERROR_TAIL_BYTES = 4096
@@ -163,12 +161,7 @@ def run_job() -> None:
         ]
         if has_fonts:
             command.extend(["--fonts-dir", str(fonts_dir)])
-        se_dir = CONTENT / "se"
-        if se_dir.is_dir() and any(
-            path.suffix.lower() in SUPPORTED_SE_EXTENSIONS and not path.is_symlink() and path.is_file()
-            for path in se_dir.iterdir()
-        ):
-            command.extend(["--se-dir", str(se_dir)])
+        command.extend(["--se-dir", str(CONTENT / "se")])
         if job.get("cuts"):
             command.append(f"--cut={job['cuts']}")
 

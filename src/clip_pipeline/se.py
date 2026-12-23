@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 from pathlib import Path
 
 from clip_pipeline.cuts import (
@@ -18,7 +20,9 @@ from clip_pipeline.presets import RenderConfig, SoundEffectPreset
 from clip_pipeline.srt import extract_style_tag, parse_srt
 
 SUPPORTED_SE_EXTENSIONS = (".wav", ".mp3", ".m4a", ".ogg", ".flac")
+_WHOOSH_DEDUP_WINDOW_MS = 100
 _SE_TAG = re.compile(r"^\[se[:：]([^\[\]\r\n]*)\]\s*", re.IGNORECASE)
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -133,12 +137,14 @@ def resolve_se_events(
     *,
     cut_ranges: Sequence[TimeRange] | None = None,
     duration_ms: int | None = None,
+    estimate_cut_whoosh: bool = False,
 ) -> list[SoundEffectEvent]:
-    if not cues:
+    auto_whoosh = config.auto_cut_whoosh and (duration_ms is not None or estimate_cut_whoosh)
+    if not cues and not (auto_whoosh and cut_ranges):
         return []
+    keeps = compute_keep_ranges(cut_ranges, duration_ms) if cut_ranges else []
     effective_duration_ms = duration_ms
-    if duration_ms is not None and cut_ranges:
-        keeps = compute_keep_ranges(cut_ranges, duration_ms)
+    if duration_ms is not None and keeps:
         effective_duration_ms = sum(end - start for start, end in keeps if end is not None)
 
     events = []
@@ -150,4 +156,22 @@ def resolve_se_events(
         if cue.preset_key not in files:
             files[cue.preset_key] = resolve_se_file(preset, se_dir)
         events.append(SoundEffectEvent(cue.time_ms, cue.preset_key, files[cue.preset_key], preset.volume_db))
+
+    if not auto_whoosh or len(keeps) < 2 or (whoosh := config.sound_effects.get("whoosh")) is None:
+        return events
+
+    # The end of each retained segment except the last is a join on the edited timeline.
+    manual_times = [event.time_ms for event in events if event.preset_key == "whoosh"]
+    joins = accumulate(end - start for start, end in keeps[:-1] if end is not None)
+    auto_times = [
+        join_ms for join_ms in joins
+        if all(abs(join_ms - time_ms) > _WHOOSH_DEDUP_WINDOW_MS for time_ms in manual_times)
+    ]
+    if auto_times:
+        try:
+            path = files.get("whoosh") or resolve_se_file(whoosh, se_dir)
+        except FileNotFoundError as exc:
+            logger.warning("カット境界の自動効果音をスキップ: %s", exc)
+        else:
+            events.extend(SoundEffectEvent(time_ms, "whoosh", path, whoosh.volume_db) for time_ms in auto_times)
     return events

@@ -122,9 +122,9 @@ def test_ass_events_escape_text_format_times_and_skip_empty_cues(tmp_path):
 @pytest.mark.parametrize("enable_se", [True, False])
 def test_ass_strips_se_tags_and_omits_se_only_cues(enable_se):
     srt = (
-        "1\n00:00:00,100 --> 00:00:00,900\n[se:ドン] [強調]\nテキスト。\n\n"
-        "2\n00:00:01,100 --> 00:00:01,300\n[SE：jan]\n\n"
-        "3\n00:00:02,100 --> 00:00:02,900\n[小声][se:ピコン] [BGM] 音楽\n"
+        "1\n00:00:00,100 --> 00:00:00,900\n[se:ポップ] [強調]\nテキスト。\n\n"
+        "2\n00:00:01,100 --> 00:00:01,300\n[SE：whoosh]\n\n"
+        "3\n00:00:02,100 --> 00:00:02,900\n[小声][se:シュッ] [BGM] 音楽\n"
     )
     ass = srt_to_ass(srt, config=default_render_config(), enable_se=enable_se)
     lines = [line for line in ass.splitlines() if line.startswith("Dialogue:")]

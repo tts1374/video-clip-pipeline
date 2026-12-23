@@ -18,6 +18,7 @@ from gspread import Spreadsheet, Worksheet
 from clip_pipeline.colab_job import PART_SIZE, safe_job_error, split_parts
 from clip_pipeline.cuts import parse_cut_ranges
 from clip_pipeline.presets import load_render_config
+from clip_pipeline.render_cli import probe_media_info
 from clip_pipeline.runtime import DEFAULT_WHISPER_MODEL
 from clip_pipeline.schema import QueueRow, Status, now_jst_str
 from clip_pipeline.se import SUPPORTED_SE_EXTENSIONS, extract_se_cues, resolve_se_events
@@ -264,7 +265,9 @@ def process_row(
 
         with tempfile.TemporaryDirectory(prefix="colab-job-", dir=work_dir) as temp:
             directory = Path(temp)
+            raw = directory / "raw.mp4"
             se_files = []
+            probe_for_cuts = False
             if not transcribe:
                 srt = directory / ("sub.ass" if is_ass else "sub.srt")
                 _copy(srt_source, str(srt), "Drive 字幕取得")
@@ -274,11 +277,23 @@ def process_row(
                     cues = extract_se_cues(
                         srt.read_text(encoding="utf-8-sig"), presets, cut_ranges=cut_ranges,
                     )
-                    events = resolve_se_events(cues, presets, presets.resolved_se_dir(config))
+                    duration_ms = None
+                    probe_for_cuts = bool(cut_ranges) and presets.auto_cut_whoosh
+                    if probe_for_cuts:
+                        _copy(raw_source, str(raw), "Drive 素材取得")
+                        try:
+                            duration_ms, _ = probe_media_info(raw, timeout=30)
+                        except (OSError, subprocess.SubprocessError, ValueError):
+                            # Colab will probe the real duration again before rendering.
+                            logger.warning("Pi で素材尺を取得できなかったためカット境界を推定: row=%d", row.row_idx)
+                    events = resolve_se_events(
+                        cues, presets, presets.resolved_se_dir(config), cut_ranges=cut_ranges,
+                        duration_ms=duration_ms, estimate_cut_whoosh=True,
+                    )
                     se_files = list(dict.fromkeys(event.file_path for event in events))
 
-            raw = directory / "raw.mp4"
-            _copy(raw_source, str(raw), "Drive 素材取得")
+            if not probe_for_cuts:
+                _copy(raw_source, str(raw), "Drive 素材取得")
             bundle = directory / "input.zip"
             with zipfile.ZipFile(bundle, "w") as archive:
                 archive.write(raw, "raw.mp4")
