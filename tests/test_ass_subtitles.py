@@ -74,7 +74,7 @@ def test_normalization_setting_and_override(configured, override, normalize):
 
 @pytest.mark.parametrize(("aspect", "res", "margins", "sizes"), [
     ("16:9", (1920, 1080), ("60", "60", "54"), (74, 100, 63, 85)),
-    ("9:16", (1080, 1920), ("48", "48", "260"), (62, 84, 53, 71)),
+    ("9:16", (1080, 1920), ("120", "120", "290"), (58, 78, 49, 67)),
 ])
 def test_ass_styles_and_script_info(aspect, res, margins, sizes):
     ass = srt_to_ass("", config=load_render_config(), aspect=aspect)
@@ -133,13 +133,12 @@ def test_ass_strips_se_tags_and_omits_se_only_cues(enable_se):
     assert lines[1].endswith(",Whisper,,0,0,0,,[BGM] 音楽")
 
 
-@pytest.mark.parametrize(("aspect", "sizes"), [("16:9", (56, 38)), ("9:16", (48, 46))])
-def test_ass_overlay_layers_and_switch(aspect, sizes):
+def test_ass_overlay_layers_and_switch():
     config = load_render_config()
     srt = "1\n00:00:00,000 --> 00:00:07,000\nえっ！？ 本当に繋がった"
     intro = "初見プレイでまさかのフルコンボ！？\nラストの発狂地帯で奇跡が起きる"
     title = "初見フルコンボ挑戦！"
-    ass = srt_to_ass(srt, config=config, aspect=aspect, intro_text=intro, title_text=title, edited_duration_ms=7000)
+    ass = srt_to_ass(srt, config=config, intro_text=intro, title_text=title, edited_duration_ms=7000)
     events = [line.split(",", 9) for line in ass.splitlines() if line.startswith("Dialogue: ")]
     assert [event[0] for event in events] == [f"Dialogue: {n}" for n in (0, 1, 1, 2, 1, 1, 2)]
     assert events[0][3] == "Default"
@@ -154,20 +153,36 @@ def test_ass_overlay_layers_and_switch(aspect, sizes):
     assert r"\q2\an5\pos(" in events[3][-1]
     assert events[3][-1].endswith(intro.replace("\n", r"\N"))
     assert events[6][-1].endswith(title)
-    for name, size in zip(("IntroTelop", "PersistentTitle"), sizes):
+    for name, size in (("IntroTelop", 56), ("PersistentTitle", 38)):
         assert f"Style: {name},Rounded Mplus 1c ExtraBold,{size},&H00FFFFFF," in ass
 
 
-@pytest.mark.parametrize(("text", "line_count"), [("一行のあらすじ", 1), ("初" * 27, 2), ("m" * 30, 2), ("見" * 65, 3)])
+@pytest.mark.parametrize(("split_intro", "y"), [(False, 688), (True, 288)])
+def test_shorts_title_is_unboxed_and_concurrent_with_intro(split_intro, y):
+    ass = srt_to_ass(
+        "", config=load_render_config(), aspect="9:16", edited_duration_ms=4321,
+        intro_text="あらすじ", title_text="長いタイトルは\n折り返す", split_intro=split_intro,
+    )
+    events = [line for line in ass.splitlines() if line.startswith("Dialogue: ")]
+    assert len(events) == 4 and all(",IntroTelop," in event for event in events[:3])
+    assert r"\p1\fad(150,250)" in events[0]
+    assert float(events[0].split("}m ", 1)[1].split()[1]) == y
+    title = events[-1]
+    assert title.startswith("Dialogue: 2,0:00:00.00,0:00:04.33,PersistentTitle,")
+    assert r"\pos(540,205)\fs" in title and title.endswith(r"長いタイトルは\N折り返す")
+    assert r"\p1" not in title and r"\fad" not in title
+
+
+@pytest.mark.parametrize(("text", "line_count"), [("一行のあらすじ", 1), ("初" * 27, 2), ("m" * 30, 2), ("見" * 60, 3)])
 def test_ass_overlay_wraps_growing_box_in_shorts(text, line_count):
     ass = srt_to_ass("", config=load_render_config(), aspect="9:16", intro_text=text, edited_duration_ms=3300)
     _, box, bar, body = ass.split("Dialogue: ")
     assert body.count(r"\N") == line_count - 1
     coordinates = box.split("}m ", 1)[1].split()
-    assert float(coordinates[1]) == 340
-    assert float(coordinates[3]) - float(coordinates[0]) + 32 <= 920
+    assert float(coordinates[1]) == 688
+    assert float(coordinates[3]) - float(coordinates[0]) + 32 <= 840
     points = [float(value) for value in coordinates if value not in {"b", "l"}]
-    assert max(points[1::2]) == 340 + 44 + (line_count - 1) * 48 + 34
+    assert max(points[1::2]) == 688 + 28 + (line_count - 1) * 48 + 34
     assert r"\1c&HEED322&" in bar
 
 

@@ -10,11 +10,13 @@ from clip_pipeline.cuts import (
     compute_keep_ranges,
     merge_cut_ranges,
     parse_cut_ranges,
+    parse_split_ranges,
     parse_timestamp_ms,
     shift_cues,
+    shift_split_ranges,
     shift_timestamp_ms,
 )
-from clip_pipeline.presets import default_render_config
+from clip_pipeline.presets import default_render_config, load_render_config
 from clip_pipeline.render import build_render_command
 from clip_pipeline.render_cli import probe_media_info, render_clip
 
@@ -40,6 +42,24 @@ def test_invalid_timestamp(raw):
 @pytest.mark.parametrize("spec", [None, "", " \t\n", ",、;\n"])
 def test_empty_cuts(spec):
     assert parse_cut_ranges(spec) == []
+
+
+@pytest.mark.parametrize("spec", ["all", "00:00-end", " ALL "])
+def test_split_ranges_accept_whole_video(spec):
+    assert shift_split_ranges(parse_split_ranges(spec), [TimeRange(0, 1000)], 9000) == "all"
+
+
+@pytest.mark.parametrize("spec", ["end", "00:02-end", "2-1", "00:60-1:03"])
+def test_invalid_split_ranges(spec):
+    with pytest.raises(ValueError):
+        parse_split_ranges(spec)
+
+
+def test_split_ranges_merge_and_shift_across_cuts_with_end_clipping():
+    cuts = parse_cut_ranges("00:02-00:04,00:06-00:07,00:11-00:12")
+    splits = parse_split_ranges("1-2,1.5-2.6,2-3,4-5,6-7,8-15,17-19")
+    assert shift_split_ranges(splits, cuts, duration_ms=10000) == [TimeRange(1000, 3000), TimeRange(5000, 7000)]
+    assert shift_split_ranges(parse_split_ranges(""), cuts, duration_ms=None) == []
 
 
 def test_parse_and_merge_cuts_with_mixed_delimiters():
@@ -155,8 +175,8 @@ def test_render_middle_cut_filters_only_interior_audio_edges(aspect, mask_key):
     assert cmd[cmd.index("-c:a"):][:4] == ["-c:a", "aac", "-b:a", "192k"]
     if mask_key == "IIDX":
         assert ";[v_cut]split[base][blur_src];" in filters
-        assert "[v_masked]crop=" in filters
-        assert ",scale=1080:1920,ass='sub.ass'[v_out]" in filters
+        assert "[v_masked]split=2[bg_src][full_src]" in filters
+        assert "[v_vertical]ass='sub.ass'[v_out]" in filters
     else:
         assert filters.endswith(";[v_cut]ass='sub.ass'[v_out]")
 
@@ -185,6 +205,33 @@ def test_render_cut_caps_fades_for_short_keeps():
     filters = cmd[cmd.index("-filter_complex") + 1]
     assert "afade=t=out:st=0.0005:d=0.0005[a_seg_0]" in filters
     assert "afade=t=in:st=0:d=0.0015,afade=t=out:st=0.0015:d=0.0015[a_seg_1]" in filters
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not on PATH")
+def test_shorts_switches_at_cut_adjusted_frame_boundaries(tmp_path):
+    raw = tmp_path / "raw.mp4"
+    srt = tmp_path / "sub.srt"
+    srt.write_text("", encoding="utf-8")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0xD0D0D0:s=640x360:r=10:d=4",
+         "-c:v", "libx264", str(raw)],
+        capture_output=True, check=True,
+    )
+    _, output, _ = render_clip(
+        clip_id="clip", raw_path=raw, srt_path=srt, out_dir=tmp_path, aspect="9:16", mask_key="IIDX",
+        cuts="0.8-2.3", split_ranges="0.5-1.5,2-3.2", config=load_render_config(),
+        video_codec="libx264", preset="ultrafast",
+    )
+    assert probe_media_info(output, video_duration=True) == (2500, False)
+    frame_data = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", str(output), "-vf", "crop=2:2:540:1124",
+         "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+    )
+    pixels = frame_data[::4]
+    assert len(pixels) == 25
+    # The divider appears at 0.5 s and disappears at 1.7 s after the cut.
+    assert all(value > 170 for value in pixels[:5] + pixels[17:])
+    assert all(value < 50 for value in pixels[5:17])
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not on PATH")

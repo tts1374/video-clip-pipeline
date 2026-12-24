@@ -232,9 +232,10 @@ def test_job_failure_reason_survives_cleanup_failure(tmp_path, monkeypatch, capl
 @pytest.mark.parametrize("bundled_fonts", [False, True])
 @pytest.mark.parametrize("bundled_se", [False, True])
 def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys, probe_result, codec, bundled_fonts, bundled_se):
-    job = {"task": "render", "clip_id": "clip", "output": "clip.mp4", "aspect": "16:9", "mask": "なし"}
+    job = {"task": "render", "clip_id": "clip", "output": "clip.mp4", "aspect": "9:16", "mask": "IIDX"}
     if bundled_fonts:
         job["cuts"] = "1.0-2.5, 3-4"
+        job["split_ranges"] = "00:05-00:30"
     if bundled_se:
         job.update(intro_text="-初見プレイ\n奇跡のクリア", title_text="初見クリアへの挑戦")
     with zipfile.ZipFile(tmp_path / "input.0", "w") as archive:
@@ -265,6 +266,8 @@ def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys,
         assert command[command.index("--codec") + 1] == codec
         cut_args = [arg for arg in command if arg.startswith("--cut")]
         assert cut_args == (["--cut=1.0-2.5, 3-4"] if bundled_fonts else [])
+        split_args = [arg for arg in command if arg.startswith("--split-ranges")]
+        assert split_args == (["--split-ranges=00:05-00:30"] if bundled_fonts else [])
         overlay_args = [arg for arg in command if arg.startswith(("--intro-text", "--title-text"))]
         assert overlay_args == (["--intro-text=-初見プレイ\n奇跡のクリア", "--title-text=初見クリアへの挑戦"]
                                 if bundled_se else [])
@@ -551,9 +554,10 @@ def test_render_staging_bundles_only_required_se(
 ])
 def test_render_stages_overlay_text_and_pop(tmp_path, monkeypatch, subtitle, duration, auto_pop, has_pop):
     cells = _sheet_row(Status.AWAITING_RENDER)
+    cells[5:7] = ["9:16", "IIDX"]
     cells[9] = subtitle
     intro_text, title_text = "初見プレイで\n奇跡が起こる！", "初見フルコンボ挑戦！"
-    cells += [""] * 5 + [intro_text, title_text]
+    cells += [""] * 5 + [intro_text, title_text, "00:00-end"]
     ws = Mock()
     ws.row_values.return_value = cells
     (tmp_path / "config").mkdir()
@@ -571,6 +575,7 @@ def test_render_stages_overlay_text_and_pop(tmp_path, monkeypatch, subtitle, dur
         with zipfile.ZipFile(bundle) as archive:
             job = json.loads(archive.read("job.json"))
             assert (job["intro_text"], job["title_text"]) == (intro_text, title_text)
+            assert job["split_ranges"] == "00:00-end"
             assert ("se/pop.wav" in archive.namelist()) is has_pop
         result.write_bytes(b"mp4")
 

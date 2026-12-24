@@ -51,6 +51,7 @@ def _row(row_idx: int, clip_id: str, status: str, **overrides: str) -> QueueRow:
         cuts=overrides.get("cuts", ""),
         intro_text=overrides.get("intro_text", ""),
         title_text=overrides.get("title_text", ""),
+        split_ranges=overrides.get("split_ranges", ""),
     )
 
 
@@ -365,8 +366,8 @@ def test_render_clip_stages_ass_and_uses_explicit_fonts(tmp_path, monkeypatch, e
             assert ",Shout,,0,0,0,,そのまま、句読点。" in staged_text
         else:
             assert staged_text == source_text
-        assert cmd[cmd.index("-vf") + 1].endswith(
-            f"ass='{escape_ffmpeg_filter_path(temp_ass)}':fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'"
+        assert cmd[cmd.index("-filter_complex") + 1].endswith(
+            f"ass='{escape_ffmpeg_filter_path(temp_ass)}':fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'[v_out]"
         )
         temp_output.write_bytes(b"rendered")
         return SimpleNamespace(returncode=0)
@@ -397,6 +398,7 @@ def test_render_cli_forwards_font_punctuation_cut_and_overlay_flags(tmp_path, mo
         assert kwargs["enable_se"] is False
         assert kwargs["normalize_punctuation"] is False
         assert kwargs["cuts"] == "1-2, 3-4"
+        assert kwargs["split_ranges"] == "all"
         assert kwargs["intro_text"] == "一行目\n二行目"
         assert kwargs["title_text"] == "-短いタイトル"
         return "out.mp4", tmp_path / "out.mp4", []
@@ -404,16 +406,17 @@ def test_render_cli_forwards_font_punctuation_cut_and_overlay_flags(tmp_path, mo
     monkeypatch.setattr(render_cli, "render_clip", render)
     assert render_cli.main([
         "--input", str(raw), "--srt", str(srt), "--fonts-dir", str(fonts), "--no-normalize-punctuation",
-        "--cut", "1-2, 3-4",
+        "--cut", "1-2, 3-4", "--split-ranges", "all",
         "--intro-text", "一行目\n二行目", "--title-text=-短いタイトル",
         "--se-dir", str(se_dir), "--no-se",
     ]) == 0
 
 
 @pytest.mark.parametrize(("args", "expected"), [
-    ([], ("1-2", "行の冒頭テロップ", "行のタイトル")),
-    (["--cut", "3-4", "--intro-text", "別の冒頭テロップ"], ("3-4", "別の冒頭テロップ", "行のタイトル")),
-    (["--cut=", "--title-text="], ("", "行の冒頭テロップ", "")),
+    ([], ("1-2", "00:05-00:30", "行の冒頭テロップ", "行のタイトル")),
+    (["--cut", "3-4", "--split-ranges=all", "--intro-text", "別の冒頭テロップ"],
+     ("3-4", "all", "別の冒頭テロップ", "行のタイトル")),
+    (["--cut=", "--split-ranges=", "--title-text="], ("", "", "行の冒頭テロップ", "")),
 ])
 def test_render_sheet_cut_and_overlays_with_cli_override(tmp_path, monkeypatch, args, expected):
     paths = SimpleNamespace(raw_dir=tmp_path, srt_dir=tmp_path, out_dir=tmp_path, ensure_dirs=lambda: None)
@@ -422,12 +425,12 @@ def test_render_sheet_cut_and_overlays_with_cli_override(tmp_path, monkeypatch, 
         spreadsheet_id="example-sheet", service_account_json="fixture.json", paths=paths,
     ))
     monkeypatch.setattr(render_cli, "open_queue_worksheet", lambda *_: (SimpleNamespace(title="Queue"), None))
-    row = _row(2, "clip", Status.AWAITING_RENDER, cuts="1-2",
+    row = _row(2, "clip", Status.AWAITING_RENDER, aspect="9:16", cuts="1-2", split_ranges="00:05-00:30",
                intro_text="行の冒頭テロップ", title_text="行のタイトル")
     monkeypatch.setattr(render_cli, "get_queue_rows", lambda _: [row])
 
     def render(**kwargs):
-        assert (kwargs["cuts"], kwargs["intro_text"], kwargs["title_text"]) == expected
+        assert (kwargs["cuts"], kwargs["split_ranges"], kwargs["intro_text"], kwargs["title_text"]) == expected
         return "out.mp4", tmp_path / "out.mp4", []
 
     monkeypatch.setattr(render_cli, "render_clip", render)
@@ -441,13 +444,14 @@ def test_run_command_forwards_render_flags(tmp_path, monkeypatch):
         assert args.no_se is True
         assert args.no_normalize_punctuation is True
         assert args.cut is None
+        assert args.split_ranges == "all"
         assert args.intro_text is args.title_text is None
         return 0
 
     monkeypatch.setattr(cli, "run_transcribe", lambda _: 0)
     monkeypatch.setattr(cli, "run_render", render)
     assert cli.main([
-        "run", "--fonts-dir", str(tmp_path), "--no-normalize-punctuation",
+        "run", "--fonts-dir", str(tmp_path), "--no-normalize-punctuation", "--split-ranges", "all",
         "--se-dir", str(tmp_path), "--no-se",
     ]) == 0
 

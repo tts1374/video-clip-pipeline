@@ -14,9 +14,9 @@ import time
 from pathlib import Path
 
 from clip_pipeline.ass import srt_to_ass
-from clip_pipeline.cuts import compute_keep_ranges, parse_cut_ranges
+from clip_pipeline.cuts import compute_keep_ranges, parse_cut_ranges, parse_split_ranges
 from clip_pipeline.presets import RenderConfig, load_render_config
-from clip_pipeline.render import build_render_command
+from clip_pipeline.render import build_render_command, resolve_split_ranges
 from clip_pipeline.runtime import (
     LocalSettings,
     configure_logging,
@@ -109,6 +109,7 @@ def render_clip(
     fonts_dir: Path | None = None,
     normalize_punctuation: bool | None = None,
     cuts: str | None = None,
+    split_ranges: str | None = None,
     se_dir: Path | None = None,
     enable_se: bool = True,
     intro_text: str = "",
@@ -126,6 +127,7 @@ def render_clip(
     aspect = aspect or "16:9"
     if aspect not in config.aspects:
         raise ValueError(f"未対応の出力比率です: {aspect}")
+    splits = parse_split_ranges(split_ranges) if aspect == "9:16" else ()
     has_overlays = bool(intro_text.strip() or title_text.strip())
     srt_text = ""
     if not is_ass and (enable_se or not dry_run):
@@ -141,8 +143,8 @@ def render_clip(
             raise ValueError("テロップの表示区間に必要な動画尺を取得できません")
         keeps = compute_keep_ranges(cut_ranges, duration_ms)
         edited_duration_ms = sum(end - start for start, end in keeps if end is not None)
-    elif not dry_run and (cut_ranges or se_cues):
-        duration_ms, has_audio = probe_media_info(raw_path)
+    elif not dry_run and (cut_ranges or se_cues or splits):
+        duration_ms, has_audio = probe_media_info(raw_path, video_duration=bool(splits))
     se_events = []
     if enable_se and (se_cues or cut_ranges or intro_text.strip()):
         se_events = resolve_se_events(
@@ -172,6 +174,7 @@ def render_clip(
             crf=crf,
             fonts_dir=fonts_dir,
             cut_ranges=cut_ranges,
+            split_ranges=splits,
             se_events=se_events,
             limiter_latency=limiter_latency,
             overlay_ass_path=srt_path.with_suffix(".overlay.ass") if is_ass and has_overlays else None,
@@ -188,12 +191,15 @@ def render_clip(
             if has_overlays:
                 overlay_ass = tmp_dir / "overlay.ass"
         if not is_ass or overlay_ass is not None:
+            edited_splits = resolve_split_ranges(config, mask_key, splits, cut_ranges, duration_ms)
+            split_intro = edited_splits == "all" or bool(edited_splits and edited_splits[0].start_ms == 0)
             ass = srt_to_ass(
                 srt_text, config=config, aspect=aspect,
                 normalize_punctuation=normalize_punctuation,
                 cut_ranges=cut_ranges,
                 enable_se=enable_se,
                 intro_text=intro_text, title_text=title_text, edited_duration_ms=edited_duration_ms,
+                split_intro=split_intro,
             )
             (overlay_ass or tmp_ass).write_text(ass, encoding="utf-8", newline="\n")
 
@@ -210,6 +216,7 @@ def render_clip(
             crf=crf,
             fonts_dir=fonts_dir,
             cut_ranges=cut_ranges,
+            split_ranges=splits,
             duration_ms=duration_ms,
             has_audio=has_audio,
             se_events=se_events,
@@ -266,6 +273,7 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--aspect", default="16:9", help="--input 使用時の出力比率 (16:9 / 9:16)")
     parser.add_argument("--mask", default="なし", help="--input 使用時のマスクプリセット名 (なし / IIDX 等)")
     parser.add_argument("--cut", default=None, help='カット区間（例: "00:11.5-00:14.5, 00:18.0-00:21.2"）')
+    parser.add_argument("--split-ranges", default=None, help='9:16 の2分割区間（R 列を上書き。例: "00:05-00:30" / "all"）')
     parser.add_argument("--intro-text", default=None, help="冒頭テロップの文言（シート P 列を上書き）")
     parser.add_argument("--title-text", default=None, help="常時タイトルの文言（シート Q 列を上書き）")
     parser.add_argument("-v", "--verbose", action="store_true", help="詳細ログを表示")
@@ -317,6 +325,7 @@ def run_render(args: argparse.Namespace) -> int:
             fonts_dir=args.fonts_dir,
             normalize_punctuation=False if args.no_normalize_punctuation else None,
             cuts=args.cut,
+            split_ranges=args.split_ranges,
             se_dir=args.se_dir,
             enable_se=not args.no_se,
             intro_text=args.intro_text or "",
@@ -401,6 +410,7 @@ def run_render(args: argparse.Namespace) -> int:
                 fonts_dir=args.fonts_dir,
                 normalize_punctuation=False if args.no_normalize_punctuation else None,
                 cuts=cuts,
+                split_ranges=args.split_ranges if args.split_ranges is not None else row.split_ranges,
                 se_dir=args.se_dir,
                 enable_se=not args.no_se,
                 intro_text=args.intro_text if args.intro_text is not None else row.intro_text,

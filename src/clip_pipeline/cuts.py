@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from clip_pipeline.srt import SrtCue
@@ -37,6 +37,9 @@ class TimeRange:
         return self.end_ms - self.start_ms
 
 
+SplitRanges = Sequence[TimeRange] | Literal["all"]
+
+
 def parse_timestamp_ms(raw: str) -> int:
     timestamp = raw.strip().replace(",", ".")
     if not re.fullmatch(_TIMESTAMP, timestamp):
@@ -62,20 +65,30 @@ def merge_cut_ranges(ranges: Sequence[TimeRange]) -> list[TimeRange]:
     return merged
 
 
-def parse_cut_ranges(spec: str | None) -> list[TimeRange]:
+def _parse_ranges(spec: str | None, label: str) -> list[TimeRange]:
     spec = spec or ""
     ranges = []
     cursor = 0
     while (cursor := _SEPARATORS.match(spec, cursor).end()) < len(spec):
         match = _CUT_RANGE.match(spec, cursor)
         if match is None:
-            raise ValueError(f"カット区間の形式が正しくありません: {spec[cursor:]!r}")
+            raise ValueError(f"{label}の形式が正しくありません: {spec[cursor:]!r}")
         start, end = map(parse_timestamp_ms, match.groups())
         if start >= end:
-            raise ValueError(f"カット区間の終了時刻は開始時刻より後にしてください: {match[0]!r}")
+            raise ValueError(f"{label}の終了時刻は開始時刻より後にしてください: {match[0]!r}")
         ranges.append(TimeRange(start, end))
         cursor = match.end()
     return merge_cut_ranges(ranges)
+
+
+def parse_cut_ranges(spec: str | None) -> list[TimeRange]:
+    return _parse_ranges(spec, "カット区間")
+
+
+def parse_split_ranges(spec: str | None) -> SplitRanges:
+    if (spec or "").strip().lower() in {"all", "00:00-end"}:
+        return "all"
+    return _parse_ranges(spec, "2分割区間")
 
 
 def compute_keep_ranges(
@@ -114,6 +127,25 @@ def _shift_merged_timestamp_ms(ts_ms: int, cuts: Sequence[TimeRange]) -> int:
 
 def shift_timestamp_ms(ts_ms: int, cuts: Sequence[TimeRange]) -> int:
     return _shift_merged_timestamp_ms(ts_ms, merge_cut_ranges(cuts))
+
+
+def shift_split_ranges(
+    ranges: SplitRanges, cuts: Sequence[TimeRange], duration_ms: int | None,
+) -> SplitRanges:
+    if ranges == "all":
+        return ranges
+    merged_cuts = merge_cut_ranges(cuts)
+    shifted = []
+    for time_range in ranges:
+        start, end = time_range.start_ms, time_range.end_ms
+        if duration_ms is not None:
+            end = min(end, duration_ms)
+        if start < end:
+            start = _shift_merged_timestamp_ms(start, merged_cuts)
+            end = _shift_merged_timestamp_ms(end, merged_cuts)
+            if start < end:
+                shifted.append(TimeRange(start, end))
+    return merge_cut_ranges(shifted)
 
 
 def shift_cues(

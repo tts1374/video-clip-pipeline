@@ -55,6 +55,7 @@ def update_queue_row(
     cuts: str | None = None,
     intro_text: str | None = None,
     title_text: str | None = None,
+    split_ranges: str | None = None,
 ) -> None:
     updates = []
     if status is not None:
@@ -75,6 +76,8 @@ def update_queue_row(
         updates.append({"range": f"P{row_idx}", "values": [[intro_text]]})
     if title_text is not None:
         updates.append({"range": f"Q{row_idx}", "values": [[title_text]]})
+    if split_ranges is not None:
+        updates.append({"range": f"R{row_idx}", "values": [[split_ranges]]})
     if updates:
         ws_queue.batch_update(updates, value_input_option="RAW")
 

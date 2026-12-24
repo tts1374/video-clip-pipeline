@@ -41,6 +41,8 @@ class OverlayStyle:
     accent_thickness: int = 8
     corner_radius: int = 16
     y_nudge: int = 0
+    boxed: bool = True
+    max_height: int | None = None
 
     def __post_init__(self) -> None:
         if self.anchor not in {"top_left", "top_center"}:
@@ -80,6 +82,18 @@ class AspectStyle:
     margin_h: int = 60
     intro_telop: OverlayStyle = OverlayStyle("top_center", 960, 112, 1280, 56, 40, 24)
     persistent_title: OverlayStyle = field(default_factory=lambda: _title_style("top_left", 48, 36, 820, 38, 24, 13))
+    split_intro_y: int = 288
+
+
+@dataclass(frozen=True)
+class VerticalLayout:
+    full_crop: MaskRect | None = None
+    top_crop: MaskRect | None = None
+    bottom_crop: MaskRect | None = None
+
+    @property
+    def supports_split(self) -> bool:
+        return self.top_crop is not None and self.bottom_crop is not None
 
 
 @dataclass(frozen=True)
@@ -153,6 +167,7 @@ class RenderConfig:
     sound_effects: dict[str, SoundEffectPreset] = field(default_factory=_default_sound_effects)
     auto_cut_whoosh: bool = False
     auto_intro_pop: bool = True
+    vertical_layouts: dict[str, VerticalLayout] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.styles:
@@ -230,10 +245,14 @@ def default_render_config() -> RenderConfig:
         aspects={
             "16:9": AspectStyle(tag="16x9", font_size=74, margin_v=54),
             "9:16": AspectStyle(
-                tag="9x16", font_size=62, margin_v=260, margin_h=48,
+                tag="9x16", font_size=58, margin_v=290, margin_h=120,
                 play_res_x=1080, play_res_y=1920, scale_width=1080, scale_height=1920,
-                intro_telop=OverlayStyle("top_center", 540, 340, 920, 48, 34, 22),
-                persistent_title=_title_style("top_center", 540, 184, 820, 46, 26, 14),
+                intro_telop=OverlayStyle("top_center", 540, 688, 840, 48, 32, 14),
+                persistent_title=replace(
+                    _title_style("top_center", 540, 165, 840, 60, 8, 0), fade_in_ms=0,
+                    text_outline_colour="&H00000000", text_outline=5, text_shadow=3,
+                    boxed=False, max_height=80,
+                ),
             ),
         },
         styles=styles,
@@ -257,6 +276,21 @@ def _load_subtitle_style(raw: dict, fallback: SubtitleStyle) -> SubtitleStyle:
         shadow=int(raw.get("shadow", fallback.shadow)),
         alignment=int(raw.get("alignment", fallback.alignment)),
     )
+
+
+def _load_vertical_layout(raw: dict, key: str) -> VerticalLayout:
+    crops = {}
+    for name in ("full_crop", "top_crop", "bottom_crop"):
+        rect = raw.get(name)
+        if rect is None:
+            continue
+        if not isinstance(rect, list) or len(rect) != 4 or any(type(value) is not int for value in rect):
+            raise ValueError(f"vertical_layouts.{key}.{name} must have 4 integers [x, y, w, h]")
+        x, y, w, h = rect
+        if min(x, y) < 0 or min(w, h) <= 0 or x + w > 1920 or y + h > 1080:
+            raise ValueError(f"vertical_layouts.{key}.{name} must fit within 1920x1080")
+        crops[name] = (x, y, w, h)
+    return VerticalLayout(**crops)
 
 
 def load_render_config(path: Path | None = None) -> RenderConfig:
@@ -306,6 +340,7 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
             play_res_x=int(cfg.get("play_res_x", aspect_default.play_res_x)),
             play_res_y=int(cfg.get("play_res_y", aspect_default.play_res_y)),
             margin_h=int(cfg.get("margin_h", aspect_default.margin_h)),
+            split_intro_y=int(cfg.get("split_intro_y", aspect_default.split_intro_y)),
         )
     raw_overlays = sub.get("overlays") or {}
     for aspect_key, aspect in (aspects or fallback.aspects).items():
@@ -358,4 +393,8 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
         sound_effects=sound_effects,
         auto_cut_whoosh=auto_cut_whoosh,
         auto_intro_pop=auto_intro_pop,
+        vertical_layouts={
+            str(key): _load_vertical_layout(layout, str(key))
+            for key, layout in (raw.get("vertical_layouts") or {}).items()
+        },
     )
