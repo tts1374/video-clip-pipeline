@@ -259,6 +259,10 @@ def process_row(
                    "aspect": aspect, "mask": row.mask or "なし"}
             if row.cuts:
                 job["cuts"] = row.cuts
+            if row.intro_text:
+                job["intro_text"] = row.intro_text
+            if row.title_text:
+                job["title_text"] = row.title_text
             srt_source = _drive_file(raw_remote, "02_srt", row.srt_file)
             target_dir = "03_output"
         destination = _drive_file(raw_remote, target_dir, output)
@@ -267,32 +271,35 @@ def process_row(
             directory = Path(temp)
             raw = directory / "raw.mp4"
             se_files = []
-            probe_for_cuts = False
+            probe_for_se = False
             if not transcribe:
                 srt = directory / ("sub.ass" if is_ass else "sub.srt")
                 _copy(srt_source, str(srt), "Drive 字幕取得")
                 if is_ass:
                     job["subtitle"] = srt.name
-                else:
-                    cues = extract_se_cues(
-                        srt.read_text(encoding="utf-8-sig"), presets, cut_ranges=cut_ranges,
-                    )
-                    duration_ms = None
-                    probe_for_cuts = bool(cut_ranges) and presets.auto_cut_whoosh
-                    if probe_for_cuts:
-                        _copy(raw_source, str(raw), "Drive 素材取得")
-                        try:
-                            duration_ms, _ = probe_media_info(raw, timeout=30)
-                        except (OSError, subprocess.SubprocessError, ValueError):
-                            # Colab will probe the real duration again before rendering.
-                            logger.warning("Pi で素材尺を取得できなかったためカット境界を推定: row=%d", row.row_idx)
-                    events = resolve_se_events(
-                        cues, presets, presets.resolved_se_dir(config), cut_ranges=cut_ranges,
-                        duration_ms=duration_ms, estimate_cut_whoosh=True,
-                    )
-                    se_files = list(dict.fromkeys(event.file_path for event in events))
+                cues = [] if is_ass else extract_se_cues(
+                    srt.read_text(encoding="utf-8-sig"), presets, cut_ranges=cut_ranges,
+                )
+                duration_ms = None
+                auto_pop = bool(row.intro_text.strip()) and presets.auto_intro_pop
+                probe_for_se = auto_pop or (bool(cut_ranges) and presets.auto_cut_whoosh)
+                if probe_for_se:
+                    _copy(raw_source, str(raw), "Drive 素材取得")
+                    try:
+                        duration_ms, _ = probe_media_info(
+                            raw, timeout=30, video_duration=bool(row.intro_text.strip() or row.title_text.strip()),
+                        )
+                    except (OSError, subprocess.SubprocessError, ValueError):
+                        # Colab will probe the real duration again before rendering.
+                        logger.warning("Pi で素材尺を取得できなかったため自動効果音の候補を推定: row=%d", row.row_idx)
+                events = resolve_se_events(
+                    cues, presets, presets.resolved_se_dir(config), cut_ranges=cut_ranges,
+                    duration_ms=duration_ms, estimate_cut_whoosh=True,
+                    intro_text=row.intro_text, aspect=aspect,
+                )
+                se_files = list(dict.fromkeys(event.file_path for event in events))
 
-            if not probe_for_cuts:
+            if not probe_for_se:
                 _copy(raw_source, str(raw), "Drive 素材取得")
             bundle = directory / "input.zip"
             with zipfile.ZipFile(bundle, "w") as archive:

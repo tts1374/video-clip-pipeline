@@ -13,6 +13,62 @@ DEFAULT_FONTS_DIR = Path(__file__).resolve().parents[2] / "fonts"
 
 
 @dataclass(frozen=True)
+class OverlayStyle:
+    anchor: str
+    x: int
+    y: int
+    max_width: int
+    font_size: int
+    padding_x: int
+    padding_y: int
+    font_name: str = "Rounded Mplus 1c ExtraBold"
+    bold: int = 0
+    start_sec: float = 0.3
+    duration_sec: float = 4.0
+    fade_in_ms: int = 150
+    fade_out_ms: int = 250
+    text_colour: str = "&H00FFFFFF"
+    text_outline_colour: str = "&H001E0F09"
+    text_outline: float = 2.5
+    text_shadow: float = 1.5
+    box_fill_colour: str = "&H2824120B"
+    box_border_colour: str = "&H52F8BD38"
+    box_border: float = 2.0
+    box_shadow_y: int = 6
+    box_shadow_colour: str = "&H74000000"
+    accent_mode: str = "left"
+    accent_colour: str = "&H00EED322"
+    accent_thickness: int = 8
+    corner_radius: int = 16
+    y_nudge: int = 0
+
+    def __post_init__(self) -> None:
+        if self.anchor not in {"top_left", "top_center"}:
+            raise ValueError("overlay anchor must be top_left or top_center")
+        if self.accent_mode not in {"left", "top", "bottom", "none"}:
+            raise ValueError("overlay accent_mode must be left, top, bottom or none")
+
+    @property
+    def start_ms(self) -> int:
+        return round(self.start_sec * 1000)
+
+    @property
+    def end_ms(self) -> int:
+        return round((self.start_sec + self.duration_sec) * 1000)
+
+
+def _title_style(
+    anchor: str, x: int, y: int, max_width: int, font_size: int, padding_x: int, padding_y: int,
+) -> OverlayStyle:
+    return OverlayStyle(
+        anchor, x, y, max_width, font_size, padding_x, padding_y,
+        fade_in_ms=250, fade_out_ms=0, text_outline=2.0, box_fill_colour="&H3824120B",
+        box_border_colour="&H66F8BD38", box_border=1.5, box_shadow_y=4,
+        box_shadow_colour="&H78000000", accent_thickness=5, corner_radius=12,
+    )
+
+
+@dataclass(frozen=True)
 class AspectStyle:
     tag: str
     font_size: int
@@ -22,6 +78,8 @@ class AspectStyle:
     play_res_x: int = 1920
     play_res_y: int = 1080
     margin_h: int = 60
+    intro_telop: OverlayStyle = OverlayStyle("top_center", 960, 112, 1280, 56, 40, 24)
+    persistent_title: OverlayStyle = field(default_factory=lambda: _title_style("top_left", 48, 36, 820, 38, 24, 13))
 
 
 @dataclass(frozen=True)
@@ -93,7 +151,8 @@ class RenderConfig:
     config_path: Path | None = field(default=None, repr=False, compare=False)
     se_dir: Path | None = None
     sound_effects: dict[str, SoundEffectPreset] = field(default_factory=_default_sound_effects)
-    auto_cut_whoosh: bool = True
+    auto_cut_whoosh: bool = False
+    auto_intro_pop: bool = True
 
     def __post_init__(self) -> None:
         if not self.styles:
@@ -173,6 +232,8 @@ def default_render_config() -> RenderConfig:
             "9:16": AspectStyle(
                 tag="9x16", font_size=62, margin_v=260, margin_h=48,
                 play_res_x=1080, play_res_y=1920, scale_width=1080, scale_height=1920,
+                intro_telop=OverlayStyle("top_center", 540, 340, 920, 48, 34, 22),
+                persistent_title=_title_style("top_center", 540, 184, 820, 46, 26, 14),
             ),
         },
         styles=styles,
@@ -235,7 +296,8 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
     aspects: dict[str, AspectStyle] = {}
     for aspect_key, cfg in raw_aspects.items():
         aspect_default = fallback.aspects.get(aspect_key, fallback.aspects["16:9"])
-        aspects[str(aspect_key)] = AspectStyle(
+        aspects[str(aspect_key)] = replace(
+            aspect_default,
             tag=str(cfg.get("tag", aspect_default.tag)),
             font_size=int(cfg.get("font_size", aspect_default.font_size)),
             margin_v=int(cfg.get("margin_v", aspect_default.margin_v)),
@@ -245,8 +307,14 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
             play_res_y=int(cfg.get("play_res_y", aspect_default.play_res_y)),
             margin_h=int(cfg.get("margin_h", aspect_default.margin_h)),
         )
-    if not aspects:
-        aspects = fallback.aspects
+    raw_overlays = sub.get("overlays") or {}
+    for aspect_key, aspect in (aspects or fallback.aspects).items():
+        layout = raw_aspects.get(aspect_key) or {}
+        overlays = {
+            key: replace(getattr(aspect, key), **((raw_overlays.get(key) or {}) | (layout.get(key) or {})))
+            for key in ("intro_telop", "persistent_title")
+        }
+        aspects[aspect_key] = replace(aspect, **overlays)
 
     raw_win_font = sub.get("font_name_windows", fallback.font_name_windows)
     font_name_windows = str(raw_win_font) if raw_win_font else None
@@ -256,6 +324,9 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
     auto_cut_whoosh = se.get("auto_cut_whoosh", fallback.auto_cut_whoosh)
     if not isinstance(auto_cut_whoosh, bool):
         raise TypeError("sound_effects.auto_cut_whoosh must be a boolean")
+    auto_intro_pop = se.get("auto_intro_pop", fallback.auto_intro_pop)
+    if not isinstance(auto_intro_pop, bool):
+        raise TypeError("sound_effects.auto_intro_pop must be a boolean")
     sound_effects = {}
     for key, base in fallback.sound_effects.items():
         preset = raw_effects.get(key) or {}
@@ -286,4 +357,5 @@ def load_render_config(path: Path | None = None) -> RenderConfig:
         se_dir=Path(se["se_dir"]) if se.get("se_dir") else fallback.se_dir,
         sound_effects=sound_effects,
         auto_cut_whoosh=auto_cut_whoosh,
+        auto_intro_pop=auto_intro_pop,
     )

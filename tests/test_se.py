@@ -9,12 +9,14 @@ from pathlib import Path
 
 import pytest
 
+from clip_pipeline.ass import srt_to_ass
 from clip_pipeline.cuts import TimeRange, parse_cut_ranges
 from clip_pipeline.presets import (
     SoundEffectPreset,
     default_render_config,
     load_render_config,
 )
+from clip_pipeline.render_cli import main as render_main
 from clip_pipeline.render_cli import probe_media_info, render_clip
 from clip_pipeline.se import (
     SoundEffectCue,
@@ -162,7 +164,8 @@ def test_se_cut_synchronization(tmp_path):
 def test_cut_whoosh_uses_only_joins_between_retained_segments(tmp_path, cuts, join_times):
     (tmp_path / "whoosh.wav").touch()
     events = resolve_se_events(
-        [], default_render_config(), tmp_path, cut_ranges=parse_cut_ranges(cuts), duration_ms=4000,
+        [], replace(default_render_config(), auto_cut_whoosh=True), tmp_path,
+        cut_ranges=parse_cut_ranges(cuts), duration_ms=4000,
     )
     assert [event.time_ms for event in events] == join_times
     assert all(event.preset_key == "whoosh" and event.volume_db == -10.0 for event in events)
@@ -172,10 +175,27 @@ def test_cut_whoosh_uses_only_joins_between_retained_segments(tmp_path, cuts, jo
 def test_cut_whoosh_prefers_manual_events_within_100_ms(tmp_path, manual_time, expected):
     (tmp_path / "whoosh.wav").touch()
     events = resolve_se_events(
-        [SoundEffectCue(manual_time, "whoosh")], default_render_config(), tmp_path,
+        [SoundEffectCue(manual_time, "whoosh")], replace(default_render_config(), auto_cut_whoosh=True), tmp_path,
         cut_ranges=[TimeRange(1000, 2000)], duration_ms=4000,
     )
     assert [event.time_ms for event in events] == expected
+
+
+@pytest.mark.parametrize(("intro_text", "auto_pop", "duration_ms", "expected"), [
+    ("冒頭", True, 2000, [(300, "pop")]),
+    ("冒頭", True, 1300, []),
+    ("冒頭", False, 2000, []),
+    ("  \n ", True, 2000, []),
+])
+def test_intro_pop_uses_edited_timeline_and_whoosh_is_off_by_default(tmp_path, intro_text, auto_pop, duration_ms, expected):
+    for key in ("pop", "whoosh"):
+        (tmp_path / f"{key}.wav").touch()
+    config = replace(default_render_config(), auto_intro_pop=auto_pop)
+    events = resolve_se_events(
+        [], config, tmp_path, cut_ranges=parse_cut_ranges("0.1-1.1"), duration_ms=duration_ms,
+        intro_text=intro_text,
+    )
+    assert [(event.time_ms, event.preset_key) for event in events] == expected
 
 
 def _ffmpeg(*args):
@@ -277,3 +297,62 @@ def test_render_with_cuts_subtitles_and_se_smoke(tmp_path, base_audio):
     assert rms(2.83, 2.95) > 800
     frame = _ffmpeg("-ss", "1.7", "-i", str(output), "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-")
     assert len(frame) == 320 * 180 and max(frame) > 100
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not on PATH")
+@pytest.mark.parametrize(("aspect", "width", "height", "intro_y", "title_y", "subtitle_y"), [
+    ("16:9", 1920, 1080, 112, 36, 950),
+    ("9:16", 1080, 1920, 340, 184, 1570),
+])
+def test_ffmpeg_renders_overlays_subtitles_and_intro_se(tmp_path, aspect, width, height, intro_y, title_y, subtitle_y):
+    raw = tmp_path / "raw.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=10:d=7", "-c:v", "libx264", str(raw))
+    srt = tmp_path / "sub.srt"
+    srt.write_text(_srt((0.8, 7, "本当に繋がった！")), encoding="utf-8")
+    _write_tone(tmp_path / "pop.wav", 0.09)
+    config = load_render_config()
+    _, output, command = render_clip(
+        clip_id="clip", raw_path=raw, srt_path=srt, out_dir=tmp_path / "out", aspect=aspect,
+        cuts="0-0.5", config=config, video_codec="libx264", preset="ultrafast",
+        se_dir=tmp_path, intro_text="初見プレイでまさかのフルコンボ！？\nラストの発狂地帯で奇跡が起きる",
+        title_text="初見フルコンボ挑戦！",
+    )
+    assert "volume=-4dB,adelay=300:all=1" in command[command.index("-filter_complex") + 1]
+    assert probe_media_info(output, video_duration=True) == (6500, True)
+
+    def visible_rows(time):
+        frame = _ffmpeg("-ss", time, "-i", str(output), "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+        assert len(frame) == width * height
+        return [y for y in range(height) if max(frame[y * width:(y + 1) * width]) > 95]
+
+    assert visible_rows("0.1") == []
+    intro, title = visible_rows("1.5"), visible_rows("6")
+    for rows, overlay_y in ((intro, intro_y), (title, title_y)):
+        assert overlay_y - 2 <= min(rows) < overlay_y + 30
+        assert any(subtitle_y <= y < subtitle_y + 100 for y in rows)
+        assert all(y < overlay_y + 150 or y >= subtitle_y for y in rows)
+    samples = array("h", _ffmpeg("-i", str(output), "-ac", "1", "-ar", "48000", "-f", "s16le", "-"))
+    assert max(map(abs, samples[:280 * 48])) < 150
+    assert max(map(abs, samples[315 * 48:375 * 48])) > 800
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not on PATH")
+def test_cli_no_se_preserves_ass_overlay_on_silent_input(tmp_path):
+    raw = tmp_path / "raw.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "color=c=black:s=320x180:r=10:d=1", "-c:v", "libx264", str(raw))
+    config = load_render_config()
+    ass = tmp_path / "sub.ass"
+    ass.write_text(
+        srt_to_ass(_srt((0, 1, "Before")), config=config),
+        encoding="utf-8",
+    )
+    _write_tone(tmp_path / "pop.wav", 0.09)
+    assert render_main([
+        "--input", str(raw), "--srt", str(ass), "--intro-text", "冒頭テロップ",
+        "--codec", "libx264", "--se-dir", str(tmp_path), "--no-se",
+    ]) == 0
+    output = tmp_path / "raw_final_16x9.mp4"
+    assert probe_media_info(output) == (1000, False)
+    frame = _ffmpeg("-ss", "0.6", "-i", str(output), "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+    assert max(frame[18 * 320:38 * 320]) > 95
+    assert max(frame[150 * 320:]) > 95

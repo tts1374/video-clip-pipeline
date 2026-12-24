@@ -235,6 +235,8 @@ def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys,
     job = {"task": "render", "clip_id": "clip", "output": "clip.mp4", "aspect": "16:9", "mask": "なし"}
     if bundled_fonts:
         job["cuts"] = "1.0-2.5, 3-4"
+    if bundled_se:
+        job.update(intro_text="-初見プレイ\n奇跡のクリア", title_text="初見クリアへの挑戦")
     with zipfile.ZipFile(tmp_path / "input.0", "w") as archive:
         archive.writestr("job.json", json.dumps(job))
         archive.writestr("fonts/README.txt", "")
@@ -263,6 +265,9 @@ def test_render_job_selects_codec_and_font_source(tmp_path, monkeypatch, capsys,
         assert command[command.index("--codec") + 1] == codec
         cut_args = [arg for arg in command if arg.startswith("--cut")]
         assert cut_args == (["--cut=1.0-2.5, 3-4"] if bundled_fonts else [])
+        overlay_args = [arg for arg in command if arg.startswith(("--intro-text", "--title-text"))]
+        assert overlay_args == (["--intro-text=-初見プレイ\n奇跡のクリア", "--title-text=初見クリアへの挑戦"]
+                                if bundled_se else [])
         if bundled_fonts:
             assert command[command.index("--fonts-dir") + 1] == str(tmp_path / "fonts")
         else:
@@ -518,9 +523,10 @@ def test_render_staging_bundles_only_required_se(
                 assert json.loads(archive.read("job.json"))["subtitle"] == "sub.ass"
         result.write_bytes(b"mp4")
 
-    def probe(raw, *, timeout):
+    def probe(raw, *, timeout, video_duration):
         assert raw.is_file()
         assert timeout == 30
+        assert not video_duration
         if probe_fails:
             raise subprocess.CalledProcessError(1, ["ffprobe"], stderr="synthetic-token")
         return 1000, True
@@ -535,6 +541,47 @@ def test_render_staging_bundles_only_required_se(
     assert probe_media.call_count == (1 if cuts and auto else 0)
     assert ("自動効果音をスキップ" in caplog.text) is (not has_whoosh)
     assert "synthetic-token" not in caplog.text
+
+
+@pytest.mark.parametrize(("subtitle", "duration", "auto_pop", "has_pop"), [
+    ("sub.srt", 1000, True, True),
+    ("sub.ass", 1000, True, True),
+    ("sub.srt", 300, True, False),
+    ("sub.srt", 1000, False, False),
+])
+def test_render_stages_overlay_text_and_pop(tmp_path, monkeypatch, subtitle, duration, auto_pop, has_pop):
+    cells = _sheet_row(Status.AWAITING_RENDER)
+    cells[9] = subtitle
+    intro_text, title_text = "初見プレイで\n奇跡が起こる！", "初見フルコンボ挑戦！"
+    cells += [""] * 5 + [intro_text, title_text]
+    ws = Mock()
+    ws.row_values.return_value = cells
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "mask_presets.yaml").write_text(
+        f"sound_effects:\n  auto_intro_pop: {str(auto_pop).lower()}\n", encoding="utf-8",
+    )
+    (tmp_path / "se").mkdir()
+    (tmp_path / "se" / "pop.wav").touch()
+
+    def copy(source, dest, _operation):
+        if source.startswith("gdrive:"):
+            Path(dest).touch()
+
+    def execute(_directory, bundle, result, **_kwargs):
+        with zipfile.ZipFile(bundle) as archive:
+            job = json.loads(archive.read("job.json"))
+            assert (job["intro_text"], job["title_text"]) == (intro_text, title_text)
+            assert ("se/pop.wav" in archive.namelist()) is has_pop
+        result.write_bytes(b"mp4")
+
+    probe = Mock(return_value=(duration, False))
+    monkeypatch.setattr(colab_worker, "_copy", copy)
+    monkeypatch.setattr(colab_worker, "probe_media_info", probe)
+    assert colab_worker.process_row(
+        SimpleNamespace(execute=execute), Mock(), ws, QueueRow.from_sheet_row(2, cells),
+        worker_dir=tmp_path, work_dir=tmp_path, raw_remote="gdrive:fixtures",
+    ) == 0
+    assert probe.call_count == int(auto_pop)
 
 
 @pytest.mark.parametrize(
@@ -590,6 +637,7 @@ def test_publish_staged_result(
             job = json.loads(archive.read("job.json"))
             assert job["task"] == task
             assert job.get("cuts") == (cuts if task == "render" else None)
+            assert "intro_text" not in job and "title_text" not in job
             assert all(not name.endswith((".env", "service_account.json", "rclone.conf"))
                        for name in archive.namelist())
             assert ("sub.srt" in archive.namelist()) == (task == "render")

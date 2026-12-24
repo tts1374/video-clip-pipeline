@@ -87,6 +87,8 @@ def run_all_stages(args: argparse.Namespace) -> int:
         aspect="16:9",
         mask="なし",
         cut=None,
+        intro_text=None,
+        title_text=None,
         verbose=args.verbose,
     )
     rc_t = run_transcribe(t_args)

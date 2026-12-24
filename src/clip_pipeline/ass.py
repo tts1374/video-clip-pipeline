@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Sequence
+from itertools import accumulate
+from math import ceil
 from pathlib import Path
+from unicodedata import combining, east_asian_width
 
 from clip_pipeline.cuts import TimeRange, shift_cues
-from clip_pipeline.presets import AspectStyle, RenderConfig, SubtitleStyle
+from clip_pipeline.presets import AspectStyle, OverlayStyle, RenderConfig, SubtitleStyle
 from clip_pipeline.se import extract_cue_tags
 from clip_pipeline.srt import SrtCue, extract_style_tag, parse_srt
 
@@ -41,6 +45,128 @@ def _style_line(style: SubtitleStyle, aspect: AspectStyle, font_name: str) -> st
     )
 
 
+def _glyph_width(char: str) -> float:
+    # Estimated advance in units of the Mplus Fontsize as rendered by libass.
+    if combining(char):
+        return 0.0
+    if east_asian_width(char) in {"F", "W", "A"}:
+        return 0.715
+    if char in "MWmw@%&":
+        return 0.68
+    if char in "Iil.,:!|'":
+        return 0.27
+    if char.isupper() or char.isdigit():
+        return 0.48
+    return 0.38
+
+
+def _wrap_overlay(text: str, width: float, font_size: int) -> list[tuple[str, float]]:
+    lines = []
+    for paragraph in text.strip().expandtabs(4).splitlines():
+        paragraph = paragraph.strip()
+        if not paragraph:
+            lines.append(("", 0.0))
+            continue
+        advances = list(accumulate((_glyph_width(char) * font_size for char in paragraph), initial=0.0))
+        start = 0
+        while start < len(paragraph):
+            total = advances[-1] - advances[start]
+            if total <= width:
+                lines.append((paragraph[start:], total))
+                break
+            limit = bisect_right(advances, advances[start] + width, lo=start + 1) - 1
+            ideal_width = total / ceil(total / width)
+            breaks = [
+                i for i in range(start + 1, limit + 1)
+                if advances[i] - advances[start] >= ideal_width * 0.85
+                and (paragraph[i].isspace() or paragraph[i - 1] in "、。！？!?・")
+            ]
+            cut = min(
+                breaks or range(start + 1, limit + 1),
+                key=lambda i: abs(advances[i] - advances[start] - ideal_width),
+            )
+            line = paragraph[start:cut].rstrip()
+            lines.append((line, advances[start + len(line)] - advances[start]))
+            start = cut
+            while start < len(paragraph) and paragraph[start].isspace():
+                start += 1
+    return lines
+
+
+def _rounded_box(x: float, y: float, w: float, h: float, radius: float) -> str:
+    r = min(radius, w / 2, h / 2)
+    k = r * 0.55228475
+    right, bottom = x + w, y + h
+    # Each b command draws one 90° arc.
+    path = (
+        ("m", x + r, y), ("l", right - r, y),
+        ("b", right - r + k, y, right, y + r - k, right, y + r),
+        ("l", right, bottom - r),
+        ("b", right, bottom - r + k, right - r + k, bottom, right - r, bottom),
+        ("l", x + r, bottom),
+        ("b", x + r - k, bottom, x, bottom - r + k, x, bottom - r),
+        ("l", x, y + r),
+        ("b", x, y + r - k, x + r - k, y, x + r, y),
+    )
+    return " ".join(f"{op} " + " ".join(f"{p:.2f}".rstrip("0").rstrip(".") for p in points) for op, *points in path)
+
+
+def _colour(channel: int, colour: str) -> str:
+    alpha, bgr = colour[2:4], colour[-6:]
+    return rf"\{channel}c&H{bgr}&\{channel}a&H{alpha}&"
+
+
+def _escape_overlay(text: str) -> str:
+    # A word joiner keeps literal backslashes from forming ASS hard spaces or line breaks.
+    return text.replace("\\", "\\\u2060").replace("{", r"\{").replace("}", r"\}")
+
+
+def _overlay_dialogues(
+    name: str, text: str, style: OverlayStyle, start_ms: int, end_ms: int, fade_in: int, fade_out: int,
+) -> list[str]:
+    fs = style.font_size
+    accent = style.accent_mode if style.accent_thickness > 0 else "none"
+    thickness = style.accent_thickness
+    left_extra = thickness + round(style.corner_radius * 0.85) if accent == "left" else 0
+    top_extra = 2 * thickness + 2 if accent == "top" else 0
+    bottom_extra = 2 * thickness + 2 if accent == "bottom" else 0
+    horizontal_padding = 2 * style.padding_x + left_extra
+    available_width = style.max_width - horizontal_padding
+    if available_width < fs:
+        raise ValueError("overlay max_width must allow for its text and padding")
+    lines = _wrap_overlay(text, available_width, fs)
+    w = min(style.max_width, ceil(max(width for _, width in lines)) + horizontal_padding)
+    text_height = (len(lines) - 1 + 0.70) * fs
+    h = ceil(text_height) + 2 * style.padding_y + top_extra + bottom_extra
+    x = style.x - w / 2 if style.anchor == "top_center" else style.x
+    y = style.y
+    cx = x + (w + left_extra) / 2
+    cy = y + style.padding_y + top_extra + text_height / 2 + style.y_nudge
+    span = f"{_ass_time(start_ms)},{_ass_time(end_ms)},{name},,0,0,0,,"
+    fade = rf"\fad({fade_in},{fade_out})" if fade_in or fade_out else ""
+    drawing = r"\an7\pos(0,0)\p1"
+    box_tags = (
+        f"{_colour(1, style.box_fill_colour)}{_colour(3, style.box_border_colour)}"
+        rf"\bord{style.box_border:g}\xshad0\yshad{style.box_shadow_y}\blur1.5"
+        f"{_colour(4, style.box_shadow_colour)}"
+    )
+    box = _rounded_box(x, y, w, h, style.corner_radius)
+    events = [f"Dialogue: 1,{span}{{{drawing}{fade}{box_tags}}}{box}"]
+    if accent != "none":
+        inset = 2 * thickness
+        if accent == "left":
+            end_gap = max(inset, style.corner_radius - 1)
+            bar = _rounded_box(x + inset, y + end_gap, thickness, h - 2 * end_gap, thickness / 2)
+        else:
+            bar_y = y + inset if accent == "top" else y + h - inset - thickness
+            bar = _rounded_box(x + inset, bar_y, w - 2 * inset, thickness, thickness / 2)
+        colour = _colour(1, style.accent_colour)
+        events.append(rf"Dialogue: 1,{span}{{{drawing}{fade}\bord0\shad0{colour}}}{bar}")
+    escaped = r"\N".join(_escape_overlay(line) for line, _ in lines)
+    events.append(rf"Dialogue: 2,{span}{{\q2\an5\pos({cx:g},{cy:g}){fade}}}{escaped}")
+    return events
+
+
 def srt_to_ass(
     srt_text: str,
     *,
@@ -49,6 +175,9 @@ def srt_to_ass(
     normalize_punctuation: bool | None = None,
     cut_ranges: Sequence[TimeRange] | None = None,
     enable_se: bool = True,
+    intro_text: str = "",
+    title_text: str = "",
+    edited_duration_ms: int = 0,
 ) -> str:
     aspect_key = aspect or "16:9"
     if aspect_key not in config.aspects:
@@ -77,6 +206,22 @@ def srt_to_ass(
     for key, style in config.styles.items():
         font_name = config.resolved_font_name() if key == "default" else style.font_name
         lines.append(_style_line(style, aspect_cfg, font_name))
+    intro, title = aspect_cfg.intro_telop, aspect_cfg.persistent_title
+    intro_end = min(intro.end_ms, edited_duration_ms) if intro_text.strip() else 0
+    overlays = []
+    if intro_end > intro.start_ms:
+        fade_limit = (intro_end - intro.start_ms) // 3
+        overlays.append(("IntroTelop", intro_text, intro, intro.start_ms, intro_end,
+                         min(intro.fade_in_ms, fade_limit), min(intro.fade_out_ms, fade_limit)))
+    if title_text.strip() and edited_duration_ms > intro_end:
+        overlays.append(("PersistentTitle", title_text, title, intro_end, edited_duration_ms,
+                         title.fade_in_ms if intro_text.strip() else 0, 0))
+    for name, _, style, *_ in overlays:
+        lines.append(
+            f"Style: {name},{style.font_name},{style.font_size},{style.text_colour},&H000000FF,"
+            f"{style.text_outline_colour},&H80000000,{style.bold},0,0,0,100,100,0,0,"
+            f"1,{style.text_outline:g},{style.text_shadow:g},5,0,0,0,1"
+        )
     lines.extend([
         "",
         "[Events]",
@@ -98,6 +243,8 @@ def srt_to_ass(
         lines.append(
             f"Dialogue: 0,{_ass_time(cue.start_ms)},{_ass_time(cue.end_ms)},{style_name},,0,0,0,,{escaped}"
         )
+    for overlay in overlays:
+        lines.extend(_overlay_dialogues(*overlay))
     return "\n".join(lines) + "\n"
 
 

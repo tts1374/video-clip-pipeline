@@ -164,6 +164,9 @@ def run_job() -> None:
         command.extend(["--se-dir", str(CONTENT / "se")])
         if job.get("cuts"):
             command.append(f"--cut={job['cuts']}")
+        for key, flag in (("intro_text", "--intro-text"), ("title_text", "--title-text")):
+            if job.get(key):
+                command.append(f"{flag}={job[key]}")
 
     print("CLIP_JOB_STAGE processing", flush=True)
     _run_processing([sys.executable, "-m", *command], env)

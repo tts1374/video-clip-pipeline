@@ -138,9 +138,12 @@ def resolve_se_events(
     cut_ranges: Sequence[TimeRange] | None = None,
     duration_ms: int | None = None,
     estimate_cut_whoosh: bool = False,
+    intro_text: str = "",
+    aspect: str = "16:9",
 ) -> list[SoundEffectEvent]:
     auto_whoosh = config.auto_cut_whoosh and (duration_ms is not None or estimate_cut_whoosh)
-    if not cues and not (auto_whoosh and cut_ranges):
+    auto_pop = config.auto_intro_pop and bool(intro_text.strip())
+    if not cues and not auto_pop and not (auto_whoosh and cut_ranges):
         return []
     keeps = compute_keep_ranges(cut_ranges, duration_ms) if cut_ranges else []
     effective_duration_ms = duration_ms
@@ -156,6 +159,17 @@ def resolve_se_events(
         if cue.preset_key not in files:
             files[cue.preset_key] = resolve_se_file(preset, se_dir)
         events.append(SoundEffectEvent(cue.time_ms, cue.preset_key, files[cue.preset_key], preset.volume_db))
+
+    if auto_pop and (pop := config.sound_effects.get("pop")) is not None:
+        intro = config.aspects[aspect].intro_telop
+        start_ms = intro.start_ms
+        if intro.end_ms > start_ms and (effective_duration_ms is None or start_ms < effective_duration_ms):
+            try:
+                path = files.get("pop") or resolve_se_file(pop, se_dir)
+            except FileNotFoundError as exc:
+                logger.warning("冒頭テロップの自動効果音をスキップ: %s", exc)
+            else:
+                events.append(SoundEffectEvent(start_ms, "pop", path, pop.volume_db))
 
     if not auto_whoosh or len(keeps) < 2 or (whoosh := config.sound_effects.get("whoosh")) is None:
         return events

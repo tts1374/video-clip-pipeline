@@ -123,6 +123,7 @@ def build_render_command(
     audio_fade_sec: float = CUT_AUDIO_FADE_SEC,
     se_events: Sequence[SoundEffectEvent] | None = None,
     limiter_latency: bool = True,
+    overlay_ass_path: Path | None = None,
 ) -> tuple[str, list[str]]:
     cfg = config or default_render_config()
 
@@ -152,6 +153,11 @@ def build_render_command(
         subtitle_filter = f"subtitles='{escaped_subtitles}':force_style='{force_style}'"
     if fonts_dir is not None:
         subtitle_filter += f":fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'"
+    if overlay_ass_path is not None:
+        # A supplied ASS script retains its own resolution, styles and event layers.
+        subtitle_filter += f",ass='{escape_ffmpeg_filter_path(overlay_ass_path)}'"
+        if fonts_dir is not None:
+            subtitle_filter += f":fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'"
 
     if aspect_key == "16:9":
         post_chain = subtitle_filter

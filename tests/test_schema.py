@@ -12,7 +12,7 @@ from clip_pipeline.schema import (
     summarize_error,
     validate_download_row,
 )
-from clip_pipeline.sheets import update_queue_row
+from clip_pipeline.sheets import get_queue_rows, update_queue_row
 
 
 def test_queue_row_parsing_pads_short_rows() -> None:
@@ -25,11 +25,12 @@ def test_queue_row_parsing_pads_short_rows() -> None:
     assert row.end == ""
     assert row.error_detail == ""
     assert row.cuts == ""
+    assert row.intro_text == row.title_text == ""
     assert int(QueueCol.ERROR) == 14
 
 
 def test_queue_cuts_read_and_write_column_o() -> None:
-    assert QueueCol.CUTS == QUEUE_COL_COUNT == 15
+    assert QueueCol.CUTS == 15
     cuts = "00:11.5-00:14.5, 00:18.0-00:21.2"
     row = QueueRow.from_sheet_row(5, ["clip"] + [""] * 13 + [f" {cuts} "])
     assert row.cuts == cuts
@@ -40,6 +41,22 @@ def test_queue_cuts_read_and_write_column_o() -> None:
     ws.batch_update.assert_called_once_with([{"range": "O5", "values": [[cuts]]}], value_input_option="RAW")
     update_queue_row(ws, row.row_idx, cuts="")
     ws.batch_update.assert_called_with([{"range": "O5", "values": [[""]]}], value_input_option="RAW")
+
+
+def test_queue_overlays_read_and_write_columns_p_q() -> None:
+    assert QueueCol.INTRO_TEXT == 16
+    assert QueueCol.TITLE_TEXT == QUEUE_COL_COUNT == 17
+    ws = Mock()
+    legacy = ["clip"] + [""] * 13 + ["1-2"]
+    ws.get_all_values.return_value = [[], legacy, legacy + ["  一行目\n二行目 ", " 常時表示 "]]
+    older, current = get_queue_rows(ws)
+    assert (older.cuts, older.intro_text, older.title_text) == ("1-2", "", "")
+    assert (current.cuts, current.intro_text, current.title_text) == ("1-2", "一行目\n二行目", "常時表示")
+    update_queue_row(ws, current.row_idx, intro_text=current.intro_text, title_text="")
+    ws.batch_update.assert_called_once_with(
+        [{"range": "P3", "values": [["一行目\n二行目"]]}, {"range": "Q3", "values": [[""]]}],
+        value_input_option="RAW",
+    )
 
 
 def test_validate_download_row_cases() -> None:

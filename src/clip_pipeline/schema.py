@@ -11,12 +11,12 @@ from enum import IntEnum
 
 QUEUE_SHEET_NAME = "キュー"
 DICT_SHEET_NAME = "用語辞書"
-QUEUE_COL_COUNT = 15
+QUEUE_COL_COUNT = 17
 JST = dt.timezone(dt.timedelta(hours=9))
 
 
 class QueueCol(IntEnum):
-    """1-based column indices for the `キュー` worksheet (A..O)."""
+    """1-based column indices for the `キュー` worksheet (A..Q)."""
 
     CLIP_ID = 1       # A: clip_id
     STATUS = 2        # B: ステータス
@@ -33,6 +33,8 @@ class QueueCol(IntEnum):
     UPDATED_AT = 13   # M: 更新日時
     ERROR = 14        # N: エラー詳細
     CUTS = 15         # O: カット区間
+    INTRO_TEXT = 16   # P: 冒頭テロップ
+    TITLE_TEXT = 17   # Q: 常時タイトル
 
 
 class Status:
@@ -69,6 +71,8 @@ class QueueRow:
     updated_at: str
     error_detail: str
     cuts: str = ""
+    intro_text: str = ""
+    title_text: str = ""
 
     @classmethod
     def from_sheet_row(cls, row_idx: int, raw: Sequence[str]) -> QueueRow:
@@ -93,6 +97,8 @@ class QueueRow:
             updated_at=cell(QueueCol.UPDATED_AT),
             error_detail=cell(QueueCol.ERROR),
             cuts=cell(QueueCol.CUTS),
+            intro_text=cell(QueueCol.INTRO_TEXT),
+            title_text=cell(QueueCol.TITLE_TEXT),
         )
 
 
