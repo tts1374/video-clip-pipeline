@@ -112,9 +112,12 @@ def test_load_legacy_config(tmp_path: Path) -> None:
     assert cfg.styles["shout"] == default_render_config().styles["shout"]
     assert cfg.aspects["9:16"].font_size == 14
     assert (cfg.aspects["9:16"].play_res_x, cfg.aspects["9:16"].play_res_y) == (1080, 1920)
+    assert cfg.aspects["9:16"].intro_telop == default_render_config().aspects["9:16"].intro_telop
+    assert cfg.aspects["9:16"].persistent_title == default_render_config().aspects["9:16"].persistent_title
     assert cfg.resolved_fonts_dir() == default_render_config().resolved_fonts_dir()
     assert cfg.sound_effects == default_render_config().sound_effects
-    assert cfg.auto_cut_whoosh is True
+    assert cfg.auto_cut_whoosh is False
+    assert cfg.auto_intro_pop is True
 
 
 @pytest.mark.parametrize("config_dir", ["", "config"])

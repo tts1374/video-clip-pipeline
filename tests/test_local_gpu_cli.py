@@ -49,6 +49,8 @@ def _row(row_idx: int, clip_id: str, status: str, **overrides: str) -> QueueRow:
         updated_at=overrides.get("updated_at", ""),
         error_detail=overrides.get("error_detail", ""),
         cuts=overrides.get("cuts", ""),
+        intro_text=overrides.get("intro_text", ""),
+        title_text=overrides.get("title_text", ""),
     )
 
 
@@ -378,7 +380,7 @@ def test_render_clip_stages_ass_and_uses_explicit_fonts(tmp_path, monkeypatch, e
     assert output.read_bytes() == b"rendered"
 
 
-def test_render_cli_forwards_font_punctuation_and_cut_flags(tmp_path, monkeypatch):
+def test_render_cli_forwards_font_punctuation_cut_and_overlay_flags(tmp_path, monkeypatch):
     raw = tmp_path / "example.mp4"
     srt = tmp_path / "example.srt"
     fonts = tmp_path / "custom fonts"
@@ -395,28 +397,37 @@ def test_render_cli_forwards_font_punctuation_and_cut_flags(tmp_path, monkeypatc
         assert kwargs["enable_se"] is False
         assert kwargs["normalize_punctuation"] is False
         assert kwargs["cuts"] == "1-2, 3-4"
+        assert kwargs["intro_text"] == "一行目\n二行目"
+        assert kwargs["title_text"] == "-短いタイトル"
         return "out.mp4", tmp_path / "out.mp4", []
 
     monkeypatch.setattr(render_cli, "render_clip", render)
     assert render_cli.main([
         "--input", str(raw), "--srt", str(srt), "--fonts-dir", str(fonts), "--no-normalize-punctuation",
         "--cut", "1-2, 3-4",
+        "--intro-text", "一行目\n二行目", "--title-text=-短いタイトル",
         "--se-dir", str(se_dir), "--no-se",
     ]) == 0
 
 
-@pytest.mark.parametrize(("args", "expected"), [([], "1-2"), (["--cut", "3-4"], "3-4"), (["--cut="], "")])
-def test_render_sheet_cut_with_cli_override(tmp_path, monkeypatch, args, expected):
+@pytest.mark.parametrize(("args", "expected"), [
+    ([], ("1-2", "行の冒頭テロップ", "行のタイトル")),
+    (["--cut", "3-4", "--intro-text", "別の冒頭テロップ"], ("3-4", "別の冒頭テロップ", "行のタイトル")),
+    (["--cut=", "--title-text="], ("", "行の冒頭テロップ", "")),
+])
+def test_render_sheet_cut_and_overlays_with_cli_override(tmp_path, monkeypatch, args, expected):
     paths = SimpleNamespace(raw_dir=tmp_path, srt_dir=tmp_path, out_dir=tmp_path, ensure_dirs=lambda: None)
     monkeypatch.setattr(render_cli.LocalSettings, "from_env", lambda **_: SimpleNamespace(
         render_video_codec="libx264", render_preset="fast", render_crf=20, subtitle_font_name=None,
         spreadsheet_id="example-sheet", service_account_json="fixture.json", paths=paths,
     ))
     monkeypatch.setattr(render_cli, "open_queue_worksheet", lambda *_: (SimpleNamespace(title="Queue"), None))
-    monkeypatch.setattr(render_cli, "get_queue_rows", lambda _: [_row(2, "clip", Status.AWAITING_RENDER, cuts="1-2")])
+    row = _row(2, "clip", Status.AWAITING_RENDER, cuts="1-2",
+               intro_text="行の冒頭テロップ", title_text="行のタイトル")
+    monkeypatch.setattr(render_cli, "get_queue_rows", lambda _: [row])
 
     def render(**kwargs):
-        assert kwargs["cuts"] == expected
+        assert (kwargs["cuts"], kwargs["intro_text"], kwargs["title_text"]) == expected
         return "out.mp4", tmp_path / "out.mp4", []
 
     monkeypatch.setattr(render_cli, "render_clip", render)
@@ -430,6 +441,7 @@ def test_run_command_forwards_render_flags(tmp_path, monkeypatch):
         assert args.no_se is True
         assert args.no_normalize_punctuation is True
         assert args.cut is None
+        assert args.intro_text is args.title_text is None
         return 0
 
     monkeypatch.setattr(cli, "run_transcribe", lambda _: 0)

@@ -133,6 +133,77 @@ def test_ass_strips_se_tags_and_omits_se_only_cues(enable_se):
     assert lines[1].endswith(",Whisper,,0,0,0,,[BGM] 音楽")
 
 
+@pytest.mark.parametrize(("aspect", "sizes"), [("16:9", (56, 38)), ("9:16", (48, 46))])
+def test_ass_overlay_layers_and_switch(aspect, sizes):
+    config = load_render_config()
+    srt = "1\n00:00:00,000 --> 00:00:07,000\nえっ！？ 本当に繋がった"
+    intro = "初見プレイでまさかのフルコンボ！？\nラストの発狂地帯で奇跡が起きる"
+    title = "初見フルコンボ挑戦！"
+    ass = srt_to_ass(srt, config=config, aspect=aspect, intro_text=intro, title_text=title, edited_duration_ms=7000)
+    events = [line.split(",", 9) for line in ass.splitlines() if line.startswith("Dialogue: ")]
+    assert [event[0] for event in events] == [f"Dialogue: {n}" for n in (0, 1, 1, 2, 1, 1, 2)]
+    assert events[0][3] == "Default"
+    assert all(event[1:4] == ["0:00:00.30", "0:00:04.30", "IntroTelop"] for event in events[1:4])
+    assert all(event[1:4] == ["0:00:04.30", "0:00:07.00", "PersistentTitle"] for event in events[4:])
+    assert all(r"\fad(150,250)" in event[-1] for event in events[1:4])
+    assert all(r"\fad(250,0)" in event[-1] for event in events[4:])
+    for box, bar in ((events[1][-1], events[2][-1]), (events[4][-1], events[5][-1])):
+        assert r"\an7\pos(0,0)\p1" in box and " b " in box
+        assert r"\1c&H24120B&" in box and r"\3c&HF8BD38&" in box
+        assert r"\1c&HEED322&" in bar
+    assert r"\q2\an5\pos(" in events[3][-1]
+    assert events[3][-1].endswith(intro.replace("\n", r"\N"))
+    assert events[6][-1].endswith(title)
+    for name, size in zip(("IntroTelop", "PersistentTitle"), sizes):
+        assert f"Style: {name},Rounded Mplus 1c ExtraBold,{size},&H00FFFFFF," in ass
+
+
+@pytest.mark.parametrize(("text", "line_count"), [("一行のあらすじ", 1), ("初" * 27, 2), ("m" * 30, 2), ("見" * 65, 3)])
+def test_ass_overlay_wraps_growing_box_in_shorts(text, line_count):
+    ass = srt_to_ass("", config=load_render_config(), aspect="9:16", intro_text=text, edited_duration_ms=3300)
+    _, box, bar, body = ass.split("Dialogue: ")
+    assert body.count(r"\N") == line_count - 1
+    coordinates = box.split("}m ", 1)[1].split()
+    assert float(coordinates[1]) == 340
+    assert float(coordinates[3]) - float(coordinates[0]) + 32 <= 920
+    points = [float(value) for value in coordinates if value not in {"b", "l"}]
+    assert max(points[1::2]) == 340 + 44 + (line_count - 1) * 48 + 34
+    assert r"\1c&HEED322&" in bar
+
+
+def test_ass_overlay_preserves_literal_special_characters_and_accent_override(tmp_path):
+    yaml_path = tmp_path / "mask_presets.yaml"
+    yaml_path.write_text(
+        'subtitles:\n  overlays:\n    intro_telop:\n      accent_mode: none\n      y_nudge: 7\n'
+        '  aspects:\n    "16:9":\n      intro_telop:\n        x: 900\n        y: 100\n',
+        encoding="utf-8",
+    )
+    ass = srt_to_ass(
+        "", config=load_render_config(yaml_path), intro_text=r"\N {\pos(1,1)}" + "\n二行目",
+        edited_duration_ms=4000,
+    )
+    assert ass.count("Dialogue: 1,") == 1
+    assert r"\q2\an5\pos(900,178.6)" in ass
+    assert ass.endswith("\\\u2060N \\{\\\u2060pos(1,1)\\}\\N二行目\n")
+
+
+@pytest.mark.parametrize(("intro", "title", "duration", "expected"), [
+    ("   ", "\t", 9000, []),
+    ("", "タイトル", 400, [("PersistentTitle", "0:00:00.00", "0:00:00.40", "")]),
+    ("冒頭", "タイトル", 600, [("IntroTelop", "0:00:00.30", "0:00:00.60", r"\fad(100,100)")]),
+    ("冒頭", "タイトル", 4300, [("IntroTelop", "0:00:00.30", "0:00:04.30", r"\fad(150,250)")]),
+    ("冒頭", "タイトル", 300, []),
+])
+def test_ass_overlay_short_video_title_only_and_empty(intro, title, duration, expected):
+    ass = srt_to_ass(
+        "", config=default_render_config(), intro_text=intro, title_text=title, edited_duration_ms=duration,
+    )
+    events = [line.split(",", 9) for line in ass.splitlines() if line.startswith("Dialogue: 2,")]
+    assert [(event[3], *event[1:3]) for event in events] == [item[:3] for item in expected]
+    for event, (_, _, _, fade) in zip(events, expected):
+        assert fade in event[-1] if fade else r"\fad(" not in event[-1]
+
+
 def test_ffmpeg_renders_all_styles_with_bundled_fonts(tmp_path):
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from clip_pipeline.ass import srt_to_ass
-from clip_pipeline.cuts import parse_cut_ranges
+from clip_pipeline.cuts import compute_keep_ranges, parse_cut_ranges
 from clip_pipeline.presets import RenderConfig, load_render_config
 from clip_pipeline.render import build_render_command
 from clip_pipeline.runtime import (
@@ -54,21 +54,31 @@ def select_render_rows(
     return selected
 
 
-def probe_media_info(video_path: Path, *, timeout: float | None = None) -> tuple[int | None, bool]:
+def probe_media_info(
+    video_path: Path, *, timeout: float | None = None, video_duration: bool = False,
+) -> tuple[int | None, bool]:
     result = subprocess.run(
         [
-            "ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+            "ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,duration",
             "-of", "json", str(video_path),
         ],
         check=True, capture_output=True, encoding="utf-8", timeout=timeout,
     )
     media = json.loads(result.stdout)
-    has_audio = any(stream.get("codec_type") == "audio" for stream in media.get("streams", []))
-    try:
-        duration = float(media.get("format", {}).get("duration", "nan"))
-    except (TypeError, ValueError):
-        duration = math.nan
-    return (round(duration * 1000) if math.isfinite(duration) else None), has_audio
+    streams = media.get("streams", [])
+    has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
+    durations = [media.get("format", {}).get("duration")]
+    if video_duration:
+        video = next((stream for stream in streams if stream.get("codec_type") == "video"), {})
+        durations.insert(0, video.get("duration"))
+    for value in durations:
+        try:
+            duration = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(duration):
+            return round(duration * 1000), has_audio
+    return None, has_audio
 
 
 def _supports_limiter_latency() -> bool:
@@ -101,6 +111,8 @@ def render_clip(
     cuts: str | None = None,
     se_dir: Path | None = None,
     enable_se: bool = True,
+    intro_text: str = "",
+    title_text: str = "",
 ) -> tuple[str, Path, list[str]]:
     cut_ranges = parse_cut_ranges(cuts)
     is_ass = srt_path.suffix.lower() == ".ass"
@@ -111,6 +123,10 @@ def render_clip(
     if not srt_path.is_file():
         raise FileNotFoundError(f"字幕ファイルが見つかりません: {srt_path}")
 
+    aspect = aspect or "16:9"
+    if aspect not in config.aspects:
+        raise ValueError(f"未対応の出力比率です: {aspect}")
+    has_overlays = bool(intro_text.strip() or title_text.strip())
     srt_text = ""
     if not is_ass and (enable_se or not dry_run):
         srt_text = srt_path.read_text(encoding="utf-8-sig")
@@ -118,13 +134,21 @@ def render_clip(
     if not is_ass and enable_se:
         se_cues = extract_se_cues(srt_text, config, cut_ranges=cut_ranges)
     duration_ms, has_audio = None, True
-    if not dry_run and (cut_ranges or se_cues):
+    edited_duration_ms = 0
+    if not dry_run and has_overlays:
+        duration_ms, has_audio = probe_media_info(raw_path, video_duration=True)
+        if duration_ms is None:
+            raise ValueError("テロップの表示区間に必要な動画尺を取得できません")
+        keeps = compute_keep_ranges(cut_ranges, duration_ms)
+        edited_duration_ms = sum(end - start for start, end in keeps if end is not None)
+    elif not dry_run and (cut_ranges or se_cues):
         duration_ms, has_audio = probe_media_info(raw_path)
     se_events = []
-    if enable_se and (se_cues or cut_ranges):
+    if enable_se and (se_cues or cut_ranges or intro_text.strip()):
         se_events = resolve_se_events(
             se_cues, config, se_dir if se_dir is not None else config.resolved_se_dir(),
             cut_ranges=cut_ranges, duration_ms=duration_ms, estimate_cut_whoosh=dry_run,
+            intro_text=intro_text, aspect=aspect,
         )
     limiter_latency = not se_events or _supports_limiter_latency()
 
@@ -150,6 +174,7 @@ def render_clip(
             cut_ranges=cut_ranges,
             se_events=se_events,
             limiter_latency=limiter_latency,
+            overlay_ass_path=srt_path.with_suffix(".overlay.ass") if is_ass and has_overlays else None,
         )
         return out_name, out_dir / out_name, cmd
 
@@ -157,16 +182,20 @@ def render_clip(
     with tempfile.TemporaryDirectory(prefix="clip_render_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
         tmp_ass = tmp_dir / "sub.ass"
+        overlay_ass = None
         if is_ass:
             shutil.copyfile(srt_path, tmp_ass)
-        else:
+            if has_overlays:
+                overlay_ass = tmp_dir / "overlay.ass"
+        if not is_ass or overlay_ass is not None:
             ass = srt_to_ass(
                 srt_text, config=config, aspect=aspect,
                 normalize_punctuation=normalize_punctuation,
                 cut_ranges=cut_ranges,
                 enable_se=enable_se,
+                intro_text=intro_text, title_text=title_text, edited_duration_ms=edited_duration_ms,
             )
-            tmp_ass.write_text(ass, encoding="utf-8", newline="\n")
+            (overlay_ass or tmp_ass).write_text(ass, encoding="utf-8", newline="\n")
 
         out_name, cmd = build_render_command(
             clip_id=clip_id,
@@ -185,6 +214,7 @@ def render_clip(
             has_audio=has_audio,
             se_events=se_events,
             limiter_latency=limiter_latency,
+            overlay_ass_path=overlay_ass,
         )
         logger.info("FFmpeg 実行: %s", format_cmd(cmd))
         res = subprocess.run(
@@ -236,6 +266,8 @@ def add_render_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--aspect", default="16:9", help="--input 使用時の出力比率 (16:9 / 9:16)")
     parser.add_argument("--mask", default="なし", help="--input 使用時のマスクプリセット名 (なし / IIDX 等)")
     parser.add_argument("--cut", default=None, help='カット区間（例: "00:11.5-00:14.5, 00:18.0-00:21.2"）')
+    parser.add_argument("--intro-text", default=None, help="冒頭テロップの文言（シート P 列を上書き）")
+    parser.add_argument("--title-text", default=None, help="常時タイトルの文言（シート Q 列を上書き）")
     parser.add_argument("-v", "--verbose", action="store_true", help="詳細ログを表示")
 
 
@@ -287,6 +319,8 @@ def run_render(args: argparse.Namespace) -> int:
             cuts=args.cut,
             se_dir=args.se_dir,
             enable_se=not args.no_se,
+            intro_text=args.intro_text or "",
+            title_text=args.title_text or "",
         )
         if args.dry_run:
             print(f"[DRY-RUN] 単発焼き込み: {final_path}")
@@ -369,6 +403,8 @@ def run_render(args: argparse.Namespace) -> int:
                 cuts=cuts,
                 se_dir=args.se_dir,
                 enable_se=not args.no_se,
+                intro_text=args.intro_text if args.intro_text is not None else row.intro_text,
+                title_text=args.title_text if args.title_text is not None else row.title_text,
             )
 
             if args.dry_run:

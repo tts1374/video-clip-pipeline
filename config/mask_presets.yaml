@@ -61,6 +61,46 @@ subtitles:
       outline: 6
       shadow: 2
       alignment: 2
+  overlays:
+    intro_telop:
+      font_name: "Rounded Mplus 1c ExtraBold"
+      bold: 0
+      start_sec: 0.3
+      duration_sec: 4.0
+      fade_in_ms: 150
+      fade_out_ms: 250
+      text_colour: "&H00FFFFFF"
+      text_outline_colour: "&H001E0F09"
+      text_outline: 2.5
+      text_shadow: 1.5
+      box_fill_colour: "&H2824120B"
+      box_border_colour: "&H52F8BD38"
+      box_border: 2.0
+      box_shadow_y: 6
+      box_shadow_colour: "&H74000000"
+      accent_mode: "left"
+      accent_colour: "&H00EED322"
+      accent_thickness: 8
+      corner_radius: 16
+      y_nudge: 0
+    persistent_title:
+      font_name: "Rounded Mplus 1c ExtraBold"
+      bold: 0
+      fade_in_ms: 250
+      text_colour: "&H00FFFFFF"
+      text_outline_colour: "&H001E0F09"
+      text_outline: 2.0
+      text_shadow: 1.5
+      box_fill_colour: "&H3824120B"
+      box_border_colour: "&H66F8BD38"
+      box_border: 1.5
+      box_shadow_y: 4
+      box_shadow_colour: "&H78000000"
+      accent_mode: "left"
+      accent_colour: "&H00EED322"
+      accent_thickness: 5
+      corner_radius: 12
+      y_nudge: 0
   aspects:
     "16:9":
       tag: "16x9"
@@ -69,6 +109,22 @@ subtitles:
       font_size: 74
       margin_v: 54
       margin_h: 60
+      intro_telop:
+        anchor: "top_center"
+        x: 960
+        y: 112
+        max_width: 1280
+        font_size: 56
+        padding_x: 40
+        padding_y: 24
+      persistent_title:
+        anchor: "top_left"
+        x: 48
+        y: 36
+        max_width: 820
+        font_size: 38
+        padding_x: 24
+        padding_y: 13
     "9:16":
       tag: "9x16"
       play_res_x: 1080
@@ -78,10 +134,27 @@ subtitles:
       margin_h: 48
       scale_width: 1080
       scale_height: 1920
+      intro_telop:
+        anchor: "top_center"
+        x: 540
+        y: 340
+        max_width: 920
+        font_size: 48
+        padding_x: 34
+        padding_y: 22
+      persistent_title:
+        anchor: "top_center"
+        x: 540
+        y: 184
+        max_width: 820
+        font_size: 46
+        padding_x: 26
+        padding_y: 14
 
 sound_effects:
   se_dir: "se"
-  auto_cut_whoosh: true
+  auto_cut_whoosh: false
+  auto_intro_pop: true
   presets:
     pop:
       tags: ["ポップ", "pop"]
