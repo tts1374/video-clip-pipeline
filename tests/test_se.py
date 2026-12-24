@@ -332,13 +332,13 @@ def test_ffmpeg_renders_overlays_subtitles_and_intro_se(
     opening = visible_rows("0.0")
     intro, title = visible_rows("1.5"), visible_rows("6")
     if aspect == "9:16":
-        assert opening and all(165 <= y < 245 for y in opening)
-        assert [y for y in intro if y < 245] == opening
-        assert [y for y in title if y < 245] == opening
-        assert [y for y in visible_rows("6.4") if y < 245] == opening
+        assert opening and all(160 <= y < 252 for y in opening)
+        assert [y for y in intro if y < 252] == opening
+        assert [y for y in title if y < 252] == opening
+        assert [y for y in visible_rows("6.4") if y < 252] == opening
         assert any(intro_y <= y < intro_y + 130 for y in intro)
-        assert all(y < 245 or intro_y <= y < intro_y + 130 or y >= subtitle_y for y in intro)
-        assert all(y < 245 or y >= subtitle_y for y in title)
+        assert all(y < 252 or intro_y <= y < intro_y + 130 or y >= subtitle_y for y in intro)
+        assert all(y < 252 or y >= subtitle_y for y in title)
     else:
         assert opening == []
         for rows, overlay_y in ((intro, intro_y), (title, title_y)):

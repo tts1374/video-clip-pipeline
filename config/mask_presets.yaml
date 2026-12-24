@@ -153,17 +153,18 @@ subtitles:
       persistent_title:
         anchor: "top_center"
         x: 540
-        y: 165
-        max_width: 840
-        font_size: 60
+        y: 160
+        max_width: 960
+        font_size: 90
         padding_x: 8
         padding_y: 0
         boxed: false
-        max_height: 80
+        max_height: 92
         fade_in_ms: 0
         text_outline_colour: "&H00000000"
-        text_outline: 5
-        text_shadow: 3
+        text_outline: 4
+        text_shadow: 2
+        y_nudge: 0
 
 sound_effects:
   se_dir: "se"

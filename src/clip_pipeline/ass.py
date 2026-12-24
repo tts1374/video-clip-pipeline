@@ -124,6 +124,7 @@ def _escape_overlay(text: str) -> str:
 
 def _overlay_dialogues(
     name: str, text: str, style: OverlayStyle, start_ms: int, end_ms: int, fade_in: int, fade_out: int,
+    *, auto_wrap: bool = True,
 ) -> list[str]:
     fs = style.font_size
     accent = style.accent_mode if style.boxed and style.accent_thickness > 0 else "none"
@@ -135,22 +136,31 @@ def _overlay_dialogues(
     available_width = style.max_width - horizontal_padding
     if available_width < fs:
         raise ValueError("overlay max_width must allow for its text and padding")
-    lines = _wrap_overlay(text, available_width, fs)
     span = f"{_ass_time(start_ms)},{_ass_time(end_ms)},{name},,0,0,0,,"
     fade = rf"\fad({fade_in},{fade_out})" if fade_in or fade_out else ""
     if not style.boxed:
-        # Center glyphs within the band and reserve space for the outline and shadow.
         band_height = style.max_height or fs
-        available_height = max(1, band_height - 2 * (style.text_outline + style.text_shadow))
-        while fs > 1 and (len(lines) - 0.15) * fs > available_height:
-            fs -= 1
+        available_height = band_height - 2 * (style.text_outline + style.text_shadow)
+        if auto_wrap:
             lines = _wrap_overlay(text, available_width, fs)
+            while fs > 1 and (len(lines) - 0.15) * fs > max(1, available_height):
+                fs -= 1
+                lines = _wrap_overlay(text, available_width, fs)
+            title_lines = [line for line, _ in lines]
+        else:
+            # Keep authored line breaks and fit the widest line and the whole title.
+            title_lines = [line.strip() for line in text.strip().expandtabs(4).splitlines()]
+            widest = max(sum(_glyph_width(char) for char in line) for line in title_lines)
+            width_limit = int(available_width / widest) if widest else fs
+            height_limit = int(available_height / (len(title_lines) - 0.15))
+            fs = max(1, min(fs, width_limit, height_limit))
         cx = style.x if style.anchor == "top_center" else style.x + style.max_width / 2
         cy = style.y + band_height / 2 + style.y_nudge
         size = rf"\fs{fs}" if fs != style.font_size else ""
-        escaped = r"\N".join(_escape_overlay(line) for line, _ in lines)
+        escaped = r"\N".join(_escape_overlay(line) for line in title_lines)
         return [rf"Dialogue: 2,{span}{{\q2\an5\pos({cx:g},{cy:g}){size}{fade}}}{escaped}"]
 
+    lines = _wrap_overlay(text, available_width, fs)
     w = min(style.max_width, ceil(max(width for _, width in lines)) + horizontal_padding)
     text_height = (len(lines) - 1 + 0.70) * fs
     h = ceil(text_height) + 2 * style.padding_y + top_extra + bottom_extra
@@ -264,7 +274,7 @@ def srt_to_ass(
             f"Dialogue: 0,{_ass_time(cue.start_ms)},{_ass_time(cue.end_ms)},{style_name},,0,0,0,,{escaped}"
         )
     for overlay in overlays:
-        lines.extend(_overlay_dialogues(*overlay))
+        lines.extend(_overlay_dialogues(*overlay, auto_wrap=aspect_key != "9:16" or overlay[0] != "PersistentTitle"))
     return "\n".join(lines) + "\n"
 
 

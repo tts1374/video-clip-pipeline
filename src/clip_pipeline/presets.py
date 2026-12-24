@@ -249,9 +249,9 @@ def default_render_config() -> RenderConfig:
                 play_res_x=1080, play_res_y=1920, scale_width=1080, scale_height=1920,
                 intro_telop=OverlayStyle("top_center", 540, 688, 840, 48, 32, 14),
                 persistent_title=replace(
-                    _title_style("top_center", 540, 165, 840, 60, 8, 0), fade_in_ms=0,
-                    text_outline_colour="&H00000000", text_outline=5, text_shadow=3,
-                    boxed=False, max_height=80,
+                    _title_style("top_center", 540, 160, 960, 90, 8, 0), fade_in_ms=0,
+                    text_outline_colour="&H00000000", text_outline=4, text_shadow=2,
+                    boxed=False, max_height=92,
                 ),
             ),
         },
