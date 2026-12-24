@@ -16,7 +16,7 @@ from pathlib import Path
 from gspread import Spreadsheet, Worksheet
 
 from clip_pipeline.colab_job import PART_SIZE, safe_job_error, split_parts
-from clip_pipeline.cuts import parse_cut_ranges
+from clip_pipeline.cuts import parse_cut_ranges, parse_split_ranges
 from clip_pipeline.presets import load_render_config
 from clip_pipeline.render_cli import probe_media_info
 from clip_pipeline.runtime import DEFAULT_WHISPER_MODEL
@@ -227,6 +227,8 @@ def process_row(
         if not transcribe:
             is_ass = Path(row.srt_file).suffix.lower() == ".ass"
             cut_ranges = parse_cut_ranges(row.cuts)
+            if row.aspect == "9:16":
+                parse_split_ranges(row.split_ranges)
             if cut_ranges and is_ass:
                 raise ValueError("カット指定は .srt 字幕と併用してください")
         gpu = "T4" if transcribe else resolve_render_gpu()
@@ -259,6 +261,8 @@ def process_row(
                    "aspect": aspect, "mask": row.mask or "なし"}
             if row.cuts:
                 job["cuts"] = row.cuts
+            if aspect == "9:16" and row.split_ranges:
+                job["split_ranges"] = row.split_ranges
             if row.intro_text:
                 job["intro_text"] = row.intro_text
             if row.title_text:

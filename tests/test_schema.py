@@ -26,6 +26,7 @@ def test_queue_row_parsing_pads_short_rows() -> None:
     assert row.error_detail == ""
     assert row.cuts == ""
     assert row.intro_text == row.title_text == ""
+    assert row.split_ranges == ""
     assert int(QueueCol.ERROR) == 14
 
 
@@ -45,7 +46,7 @@ def test_queue_cuts_read_and_write_column_o() -> None:
 
 def test_queue_overlays_read_and_write_columns_p_q() -> None:
     assert QueueCol.INTRO_TEXT == 16
-    assert QueueCol.TITLE_TEXT == QUEUE_COL_COUNT == 17
+    assert QueueCol.TITLE_TEXT == 17
     ws = Mock()
     legacy = ["clip"] + [""] * 13 + ["1-2"]
     ws.get_all_values.return_value = [[], legacy, legacy + ["  一行目\n二行目 ", " 常時表示 "]]
@@ -57,6 +58,23 @@ def test_queue_overlays_read_and_write_columns_p_q() -> None:
         [{"range": "P3", "values": [["一行目\n二行目"]]}, {"range": "Q3", "values": [[""]]}],
         value_input_option="RAW",
     )
+
+
+def test_queue_split_ranges_read_and_write_column_r() -> None:
+    assert QueueCol.SPLIT_RANGES == QUEUE_COL_COUNT == 18
+    ws = Mock()
+    legacy = ["clip"] + [""] * 13 + ["1-2", "冒頭", "常時"]
+    ws.get_all_values.return_value = [[], legacy, legacy + [" 00:05-00:30 "], legacy + [" "]]
+    older, current, blank = get_queue_rows(ws)
+    assert older.split_ranges == blank.split_ranges == ""
+    assert (current.cuts, current.intro_text, current.title_text) == ("1-2", "冒頭", "常時")
+    assert current.split_ranges == "00:05-00:30"
+    update_queue_row(ws, older.row_idx, split_ranges=None)
+    ws.batch_update.assert_not_called()
+    update_queue_row(ws, current.row_idx, split_ranges="all")
+    ws.batch_update.assert_called_once_with([{"range": "R3", "values": [["all"]]}], value_input_option="RAW")
+    update_queue_row(ws, current.row_idx, split_ranges="")
+    ws.batch_update.assert_called_with([{"range": "R3", "values": [[""]]}], value_input_option="RAW")
 
 
 def test_validate_download_row_cases() -> None:

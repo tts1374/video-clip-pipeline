@@ -300,11 +300,14 @@ def test_render_with_cuts_subtitles_and_se_smoke(tmp_path, base_audio):
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not on PATH")
-@pytest.mark.parametrize(("aspect", "width", "height", "intro_y", "title_y", "subtitle_y"), [
-    ("16:9", 1920, 1080, 112, 36, 950),
-    ("9:16", 1080, 1920, 340, 184, 1570),
+@pytest.mark.parametrize(("aspect", "width", "height", "intro_y", "title_y", "subtitle_y", "split_ranges"), [
+    ("16:9", 1920, 1080, 112, 36, 950, ""),
+    ("9:16", 1080, 1920, 688, 165, 1570, ""),
+    ("9:16", 1080, 1920, 288, 165, 1570, "00:00-end"),
 ])
-def test_ffmpeg_renders_overlays_subtitles_and_intro_se(tmp_path, aspect, width, height, intro_y, title_y, subtitle_y):
+def test_ffmpeg_renders_overlays_subtitles_and_intro_se(
+    tmp_path, aspect, width, height, intro_y, title_y, subtitle_y, split_ranges,
+):
     raw = tmp_path / "raw.mp4"
     _ffmpeg("-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=10:d=7", "-c:v", "libx264", str(raw))
     srt = tmp_path / "sub.srt"
@@ -313,7 +316,8 @@ def test_ffmpeg_renders_overlays_subtitles_and_intro_se(tmp_path, aspect, width,
     config = load_render_config()
     _, output, command = render_clip(
         clip_id="clip", raw_path=raw, srt_path=srt, out_dir=tmp_path / "out", aspect=aspect,
-        cuts="0-0.5", config=config, video_codec="libx264", preset="ultrafast",
+        cuts="0-0.5", split_ranges=split_ranges, mask_key="IIDX" if split_ranges else "なし",
+        config=config, video_codec="libx264", preset="ultrafast",
         se_dir=tmp_path, intro_text="初見プレイでまさかのフルコンボ！？\nラストの発狂地帯で奇跡が起きる",
         title_text="初見フルコンボ挑戦！",
     )
@@ -325,12 +329,22 @@ def test_ffmpeg_renders_overlays_subtitles_and_intro_se(tmp_path, aspect, width,
         assert len(frame) == width * height
         return [y for y in range(height) if max(frame[y * width:(y + 1) * width]) > 95]
 
-    assert visible_rows("0.1") == []
+    opening = visible_rows("0.0")
     intro, title = visible_rows("1.5"), visible_rows("6")
-    for rows, overlay_y in ((intro, intro_y), (title, title_y)):
-        assert overlay_y - 2 <= min(rows) < overlay_y + 30
-        assert any(subtitle_y <= y < subtitle_y + 100 for y in rows)
-        assert all(y < overlay_y + 150 or y >= subtitle_y for y in rows)
+    if aspect == "9:16":
+        assert opening and all(160 <= y < 252 for y in opening)
+        assert [y for y in intro if y < 252] == opening
+        assert [y for y in title if y < 252] == opening
+        assert [y for y in visible_rows("6.4") if y < 252] == opening
+        assert any(intro_y <= y < intro_y + 130 for y in intro)
+        assert all(y < 252 or intro_y <= y < intro_y + 130 or y >= subtitle_y for y in intro)
+        assert all(y < 252 or y >= subtitle_y for y in title)
+    else:
+        assert opening == []
+        for rows, overlay_y in ((intro, intro_y), (title, title_y)):
+            assert overlay_y - 2 <= min(rows) < overlay_y + 30
+            assert all(y < overlay_y + 150 or y >= subtitle_y for y in rows)
+    assert all(any(subtitle_y <= y < subtitle_y + 100 for y in rows) for rows in (intro, title))
     samples = array("h", _ffmpeg("-i", str(output), "-ac", "1", "-ar", "48000", "-f", "s16le", "-"))
     assert max(map(abs, samples[:280 * 48])) < 150
     assert max(map(abs, samples[315 * 48:375 * 48])) > 800

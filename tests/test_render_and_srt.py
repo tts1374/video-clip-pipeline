@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -81,7 +82,10 @@ def test_se_with_silent_input(count):
 
 def test_load_render_config_from_repo_yaml() -> None:
     cfg = load_render_config()
-    assert cfg == default_render_config()
+    assert cfg == replace(default_render_config(), vertical_layouts=cfg.vertical_layouts)
+    assert cfg.vertical_layouts["IIDX"].full_crop == (32, 36, 1580, 888)
+    assert cfg.vertical_layouts["IIDX"].top_crop == (340, 36, 932, 854)
+    assert cfg.vertical_layouts["IIDX"].bottom_crop == (1398, 786, 522, 294)
     assert cfg.mask_presets["なし"] is None
     assert cfg.mask_presets["IIDX"] == (1636, 36, 284, 664)
     assert "DDR" in cfg.mask_presets
@@ -177,9 +181,20 @@ def test_build_render_command_9x16_with_iidx_mask() -> None:
     assert out_name == "test_001_final_9x16.mp4"
     assert "-filter_complex" in cmd
     fc = cmd[cmd.index("-filter_complex") + 1]
-    assert "crop=284:664:1636:36,boxblur=20:5" in fc
-    assert "scale=1080:1920" in fc
-    assert "FontSize=62,MarginV=260" in fc
+    assert "[blur_src]crop=284*iw/1920:664*ih/1080:1636*iw/1920:36*ih/1080,boxblur=" in fc
+    assert "scale=180:320:flags=fast_bilinear,boxblur=8:2,scale=1080:1920" in fc
+    assert "[full_src]crop=1580*iw/1920:888*ih/1080:32*iw/1920:36*ih/1080" in fc
+    assert "overlay=(W-w)/2:656+(608-h)/2" in fc
+    assert "FontSize=58,MarginV=290,MarginL=120,MarginR=120" in fc
+
+
+@pytest.mark.parametrize("mask", ["なし", "DDR", "IIDX"])
+def test_shorts_split_fallback_for_missing_game_or_partial_preset(mask):
+    cfg = load_render_config()
+    cfg.vertical_layouts["IIDX"] = replace(cfg.vertical_layouts["IIDX"], bottom_crop=None)
+    kwargs = {"clip_id": "clip", "raw_path": "raw.mp4", "srt_path": "sub.ass", "out_dir": "out",
+              "aspect": "9:16", "mask_key": mask, "config": cfg}
+    assert build_render_command(**kwargs, split_ranges="all") == build_render_command(**kwargs)
 
 
 @pytest.mark.parametrize(("filename", "expected"), [

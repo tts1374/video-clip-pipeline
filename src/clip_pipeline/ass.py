@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections.abc import Sequence
+from dataclasses import replace
 from itertools import accumulate
 from math import ceil
 from pathlib import Path
@@ -123,9 +124,10 @@ def _escape_overlay(text: str) -> str:
 
 def _overlay_dialogues(
     name: str, text: str, style: OverlayStyle, start_ms: int, end_ms: int, fade_in: int, fade_out: int,
+    *, auto_wrap: bool = True,
 ) -> list[str]:
     fs = style.font_size
-    accent = style.accent_mode if style.accent_thickness > 0 else "none"
+    accent = style.accent_mode if style.boxed and style.accent_thickness > 0 else "none"
     thickness = style.accent_thickness
     left_extra = thickness + round(style.corner_radius * 0.85) if accent == "left" else 0
     top_extra = 2 * thickness + 2 if accent == "top" else 0
@@ -134,6 +136,30 @@ def _overlay_dialogues(
     available_width = style.max_width - horizontal_padding
     if available_width < fs:
         raise ValueError("overlay max_width must allow for its text and padding")
+    span = f"{_ass_time(start_ms)},{_ass_time(end_ms)},{name},,0,0,0,,"
+    fade = rf"\fad({fade_in},{fade_out})" if fade_in or fade_out else ""
+    if not style.boxed:
+        band_height = style.max_height or fs
+        available_height = band_height - 2 * (style.text_outline + style.text_shadow)
+        if auto_wrap:
+            lines = _wrap_overlay(text, available_width, fs)
+            while fs > 1 and (len(lines) - 0.15) * fs > max(1, available_height):
+                fs -= 1
+                lines = _wrap_overlay(text, available_width, fs)
+            title_lines = [line for line, _ in lines]
+        else:
+            # Keep authored line breaks and fit the widest line and the whole title.
+            title_lines = [line.strip() for line in text.strip().expandtabs(4).splitlines()]
+            widest = max(sum(_glyph_width(char) for char in line) for line in title_lines)
+            width_limit = int(available_width / widest) if widest else fs
+            height_limit = int(available_height / (len(title_lines) - 0.15))
+            fs = max(1, min(fs, width_limit, height_limit))
+        cx = style.x if style.anchor == "top_center" else style.x + style.max_width / 2
+        cy = style.y + band_height / 2 + style.y_nudge
+        size = rf"\fs{fs}" if fs != style.font_size else ""
+        escaped = r"\N".join(_escape_overlay(line) for line in title_lines)
+        return [rf"Dialogue: 2,{span}{{\q2\an5\pos({cx:g},{cy:g}){size}{fade}}}{escaped}"]
+
     lines = _wrap_overlay(text, available_width, fs)
     w = min(style.max_width, ceil(max(width for _, width in lines)) + horizontal_padding)
     text_height = (len(lines) - 1 + 0.70) * fs
@@ -142,8 +168,6 @@ def _overlay_dialogues(
     y = style.y
     cx = x + (w + left_extra) / 2
     cy = y + style.padding_y + top_extra + text_height / 2 + style.y_nudge
-    span = f"{_ass_time(start_ms)},{_ass_time(end_ms)},{name},,0,0,0,,"
-    fade = rf"\fad({fade_in},{fade_out})" if fade_in or fade_out else ""
     drawing = r"\an7\pos(0,0)\p1"
     box_tags = (
         f"{_colour(1, style.box_fill_colour)}{_colour(3, style.box_border_colour)}"
@@ -178,6 +202,7 @@ def srt_to_ass(
     intro_text: str = "",
     title_text: str = "",
     edited_duration_ms: int = 0,
+    split_intro: bool = False,
 ) -> str:
     aspect_key = aspect or "16:9"
     if aspect_key not in config.aspects:
@@ -207,15 +232,20 @@ def srt_to_ass(
         font_name = config.resolved_font_name() if key == "default" else style.font_name
         lines.append(_style_line(style, aspect_cfg, font_name))
     intro, title = aspect_cfg.intro_telop, aspect_cfg.persistent_title
+    if aspect_key == "9:16" and split_intro:
+        intro = replace(intro, y=aspect_cfg.split_intro_y)
     intro_end = min(intro.end_ms, edited_duration_ms) if intro_text.strip() else 0
     overlays = []
     if intro_end > intro.start_ms:
         fade_limit = (intro_end - intro.start_ms) // 3
         overlays.append(("IntroTelop", intro_text, intro, intro.start_ms, intro_end,
                          min(intro.fade_in_ms, fade_limit), min(intro.fade_out_ms, fade_limit)))
-    if title_text.strip() and edited_duration_ms > intro_end:
-        overlays.append(("PersistentTitle", title_text, title, intro_end, edited_duration_ms,
-                         title.fade_in_ms if intro_text.strip() else 0, 0))
+    title_start = 0 if aspect_key == "9:16" else intro_end
+    if title_text.strip() and edited_duration_ms > title_start:
+        # Round up to an ASS centisecond so the title covers the final frame.
+        title_end = edited_duration_ms + 4 if aspect_key == "9:16" else edited_duration_ms
+        overlays.append(("PersistentTitle", title_text, title, title_start, title_end,
+                         title.fade_in_ms if title_start else 0, 0))
     for name, _, style, *_ in overlays:
         lines.append(
             f"Style: {name},{style.font_name},{style.font_size},{style.text_colour},&H000000FF,"
@@ -244,7 +274,7 @@ def srt_to_ass(
             f"Dialogue: 0,{_ass_time(cue.start_ms)},{_ass_time(cue.end_ms)},{style_name},,0,0,0,,{escaped}"
         )
     for overlay in overlays:
-        lines.extend(_overlay_dialogues(*overlay))
+        lines.extend(_overlay_dialogues(*overlay, auto_wrap=aspect_key != "9:16" or overlay[0] != "PersistentTitle"))
     return "\n".join(lines) + "\n"
 
 

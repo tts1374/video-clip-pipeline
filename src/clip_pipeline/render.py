@@ -6,8 +6,19 @@ from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
-from clip_pipeline.cuts import TimeRange, compute_keep_ranges
-from clip_pipeline.presets import RenderConfig, default_render_config
+from clip_pipeline.cuts import (
+    SplitRanges,
+    TimeRange,
+    compute_keep_ranges,
+    shift_split_ranges,
+)
+from clip_pipeline.presets import (
+    MaskRect,
+    RenderConfig,
+    VerticalLayout,
+    default_render_config,
+    load_render_config,
+)
 from clip_pipeline.se import SoundEffectEvent
 
 CUT_AUDIO_FADE_SEC = 0.015
@@ -104,6 +115,61 @@ def _sound_effect_filters(
     return inputs, filters
 
 
+def resolve_split_ranges(
+    config: RenderConfig, mask_key: str, ranges: SplitRanges, cuts: Sequence[TimeRange], duration_ms: int | None,
+) -> SplitRanges:
+    layout = config.vertical_layouts.get(mask_key or "なし")
+    return shift_split_ranges(ranges, cuts, duration_ms) if layout and layout.supports_split else ()
+
+
+def _reference_crop(rect: MaskRect) -> str:
+    x, y, w, h = rect
+    return f"crop={w}*iw/1920:{h}*ih/1080:{x}*iw/1920:{y}*ih/1080"
+
+
+def _vertical_filters(video_in: str, layout: VerticalLayout, split_ranges: SplitRanges) -> list[str]:
+    full = split_ranges != "all"
+    sources = ["[bg_src]"]
+    if full:
+        sources.append("[full_src]")
+    if split_ranges:
+        sources.extend(("[top_src]", "[bottom_src]"))
+    filters = [
+        f"{video_in}split={len(sources)}{''.join(sources)}",
+        (
+            "[bg_src]scale=180:320:flags=fast_bilinear,boxblur=8:2,"
+            "scale=1080:1920:flags=fast_bilinear,setsar=1,eq=brightness=-0.10[v_bg]"
+        ),
+    ]
+    enable_split = "+".join(
+        f"gte(t,{r.start_sec:.3f})*lt(t,{r.end_sec:.3f})" for r in split_ranges
+    ) if split_ranges and full else ""
+
+    stages = []
+    if full:
+        stages.append(("full", layout.full_crop, 656, 608, f"not({enable_split})" if enable_split else ""))
+    if split_ranges:
+        stages.extend((
+            ("top", layout.top_crop, 252, 872, enable_split),
+            ("bottom", layout.bottom_crop, 1128, 532, enable_split),
+        ))
+
+    base = "[v_bg]"
+    for index, (name, rect, top, height, enable) in enumerate(stages):
+        crop = f"{_reference_crop(rect)}," if rect else ""
+        # Round to even dimensions for yuv420p while preserving the source display aspect.
+        fit = f"scale=w='min(1080,round({height}*dar/2)*2)':h='min({height},round(1080/dar/2)*2)'"
+        filters.append(f"[{name}_src]{crop}{fit},setsar=1[v_{name}]")
+        enable_option = f":enable='{enable}'" if enable else ""
+        output = "[v_vertical]" if not split_ranges else f"[v_layout_{index}]"
+        filters.append(f"{base}[v_{name}]overlay=(W-w)/2:{top}+({height}-h)/2{enable_option}{output}")
+        base = output
+    if split_ranges:
+        enable_option = f":enable='{enable_split}'" if enable_split else ""
+        filters.append(f"{base}drawbox=x=0:y=1124:w=1080:h=4:color=0x181818:t=fill{enable_option}[v_vertical]")
+    return filters
+
+
 def build_render_command(
     *,
     clip_id: str,
@@ -118,6 +184,7 @@ def build_render_command(
     crf: int = 20,
     fonts_dir: str | Path | None = None,
     cut_ranges: Sequence[TimeRange] | None = None,
+    split_ranges: SplitRanges = (),
     duration_ms: int | None = None,
     has_audio: bool = True,
     audio_fade_sec: float = CUT_AUDIO_FADE_SEC,
@@ -125,9 +192,8 @@ def build_render_command(
     limiter_latency: bool = True,
     overlay_ass_path: Path | None = None,
 ) -> tuple[str, list[str]]:
-    cfg = config or default_render_config()
-
     aspect_key = aspect or "16:9"
+    cfg = config or (load_render_config() if aspect_key == "9:16" else default_render_config())
     if aspect_key not in cfg.aspects:
         raise ValueError(
             f"未対応の出力比率です（{', '.join(cfg.aspects.keys())} を指定）: {aspect_key}"
@@ -150,6 +216,11 @@ def build_render_command(
             f"FontSize={aspect_cfg.font_size},"
             f"MarginV={aspect_cfg.margin_v}"
         )
+        if aspect_key == "9:16":
+            force_style += (
+                f",MarginL={aspect_cfg.margin_h},MarginR={aspect_cfg.margin_h}"
+                f",PlayResX={aspect_cfg.play_res_x},PlayResY={aspect_cfg.play_res_y}"
+            )
         subtitle_filter = f"subtitles='{escaped_subtitles}':force_style='{force_style}'"
     if fonts_dir is not None:
         subtitle_filter += f":fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'"
@@ -159,16 +230,13 @@ def build_render_command(
         if fonts_dir is not None:
             subtitle_filter += f":fontsdir='{escape_ffmpeg_filter_path(fonts_dir)}'"
 
-    if aspect_key == "16:9":
-        post_chain = subtitle_filter
-    elif aspect_key == "9:16":
+    post_chain = subtitle_filter
+    if aspect_key == "9:16":
         sw = aspect_cfg.scale_width or 1080
         sh = aspect_cfg.scale_height or 1920
-        post_chain = (
-            "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)/2':y='(ih-oh)/2',"
-            f"scale={sw}:{sh},{subtitle_filter}"
-        )
-    else:
+        if (sw, sh) != (1080, 1920):
+            post_chain = f"scale={sw}:{sh},setsar=1,{subtitle_filter}"
+    elif aspect_key != "16:9":
         raise ValueError(f"未対応の出力比率です: {aspect_key}")
 
     out_name = f"{clip_id}_final_{aspect_cfg.tag}.mp4"
@@ -188,17 +256,33 @@ def build_render_command(
         keeps = compute_keep_ranges(cut_ranges, duration_ms=duration_ms)
         cut_filters, video_in, audio_out = _cut_filters(keeps, has_audio, audio_fade_sec)
 
+    video_filters = []
     if mask_rect is not None:
         mx, my, mw, mh = mask_rect
-        filter_complex = (
-            f"{video_in}split[base][blur_src];"
-            f"[blur_src]crop={mw}:{mh}:{mx}:{my},boxblur={cfg.blur_radius}:{cfg.blur_power}[blurred];"
-            f"[base][blurred]overlay={mx}:{my}[v_masked];"
-            f"[v_masked]{post_chain}[v_out]"
-        )
+        crop = f"crop={mw}:{mh}:{mx}:{my}"
+        overlay = f"overlay={mx}:{my}"
+        blur = f"boxblur={cfg.blur_radius}:{cfg.blur_power}"
+        if aspect_key == "9:16":
+            crop = _reference_crop(mask_rect)
+            overlay = f"overlay={mx}*W/1920:{my}*H/1080"
+            radius = f"'min({cfg.blur_radius},min(w,h)/2)'"
+            chroma_radius = f"'min({cfg.blur_radius},min(cw,ch)/2)'"
+            blur = f"boxblur={radius}:{cfg.blur_power}:{chroma_radius}"
+        video_filters.extend((
+            f"{video_in}split[base][blur_src]",
+            f"[blur_src]{crop},{blur}[blurred]",
+            f"[base][blurred]{overlay}[v_masked]",
+        ))
+        video_in = "[v_masked]"
+    if aspect_key == "9:16":
+        layout = cfg.vertical_layouts.get(resolved_mask_key, VerticalLayout())
+        edited_splits = resolve_split_ranges(cfg, resolved_mask_key, split_ranges, cut_ranges or (), duration_ms)
+        video_filters.extend(_vertical_filters(video_in, layout, edited_splits))
+        video_in = "[v_vertical]"
 
+    video_end = f"{video_in}{post_chain}[v_out]"
     if cut_ranges or se_events:
-        cut_filters.append(filter_complex if mask_rect is not None else f"{video_in}{post_chain}[v_out]")
+        cut_filters.extend((*video_filters, video_end))
         se_inputs = []
         duration_args = []
         if se_events:
@@ -223,11 +307,11 @@ def build_render_command(
         ]
 
     encode_args.extend(["-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart"])
-    if mask_rect is not None:
+    if video_filters:
         cmd = [
             "ffmpeg", "-y",
             "-i", str(raw_path),
-            "-filter_complex", filter_complex,
+            "-filter_complex", ";".join((*video_filters, video_end)),
             "-map", "[v_out]",
             "-map", "0:a?",
             *encode_args,

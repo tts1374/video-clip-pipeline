@@ -87,6 +87,7 @@ def run_all_stages(args: argparse.Namespace) -> int:
         aspect="16:9",
         mask="なし",
         cut=None,
+        split_ranges=args.split_ranges,
         intro_text=None,
         title_text=None,
         verbose=args.verbose,
@@ -156,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--fonts-dir", type=Path, default=None)
     add_se_arguments(p_run)
     p_run.add_argument("--no-normalize-punctuation", action="store_true")
+    p_run.add_argument("--split-ranges", default=None, help="9:16 の2分割区間（R 列を上書き）")
     p_run.add_argument("--clip-id", action="append", default=None)
     p_run.add_argument("--dry-run", action="store_true")
     p_run.add_argument("-v", "--verbose", action="store_true")

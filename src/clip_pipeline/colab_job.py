@@ -164,7 +164,9 @@ def run_job() -> None:
         command.extend(["--se-dir", str(CONTENT / "se")])
         if job.get("cuts"):
             command.append(f"--cut={job['cuts']}")
-        for key, flag in (("intro_text", "--intro-text"), ("title_text", "--title-text")):
+        for key, flag in (
+            ("intro_text", "--intro-text"), ("title_text", "--title-text"), ("split_ranges", "--split-ranges"),
+        ):
             if job.get(key):
                 command.append(f"{flag}={job[key]}")
 

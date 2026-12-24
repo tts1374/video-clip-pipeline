@@ -5,6 +5,13 @@ mask_presets:
   "IIDX": [1636, 36, 284, 664]
   "DDR": null
 
+# 1920x1080 基準の縦ショート用クロップ: [x, y, w, h]
+vertical_layouts:
+  "IIDX":
+    full_crop: [32, 36, 1580, 888]
+    top_crop: [340, 36, 932, 854]
+    bottom_crop: [1398, 786, 522, 294]
+
 blur:
   luma_radius: 20
   luma_power: 5
@@ -129,27 +136,35 @@ subtitles:
       tag: "9x16"
       play_res_x: 1080
       play_res_y: 1920
-      font_size: 62
-      margin_v: 260
-      margin_h: 48
+      font_size: 58
+      margin_v: 290
+      margin_h: 120
       scale_width: 1080
       scale_height: 1920
       intro_telop:
         anchor: "top_center"
         x: 540
-        y: 340
-        max_width: 920
+        y: 688
+        max_width: 840
         font_size: 48
-        padding_x: 34
-        padding_y: 22
+        padding_x: 32
+        padding_y: 14
+      split_intro_y: 288
       persistent_title:
         anchor: "top_center"
         x: 540
-        y: 184
-        max_width: 820
-        font_size: 46
-        padding_x: 26
-        padding_y: 14
+        y: 160
+        max_width: 960
+        font_size: 90
+        padding_x: 8
+        padding_y: 0
+        boxed: false
+        max_height: 92
+        fade_in_ms: 0
+        text_outline_colour: "&H00000000"
+        text_outline: 4
+        text_shadow: 2
+        y_nudge: 0
 
 sound_effects:
   se_dir: "se"

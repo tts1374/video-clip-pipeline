@@ -11,7 +11,7 @@
 ## 構成と正本（SSOT）
 
 - 全体像・運用手順: `README.md`
-- Google Sheets キュー列定義（`キュー` A〜O 列）・ステータス遷移・バリデーション: `src/clip_pipeline/schema.py`
+- Google Sheets キュー列定義（`キュー` A〜R 列）・ステータス遷移・バリデーション: `src/clip_pipeline/schema.py`
 - マスク座標・4 スタイル字幕・出力比率（`16:9` / `9:16`）・効果音（SE）プリセット: `config/mask_presets.yaml`
 - Gemini 定期タスク向け字幕校正ルール正本（Drive 同期対象）: `config/gemini_proofread_rules.md`
 - 字幕変換・カット・SE・焼き込みコア: `src/clip_pipeline/{srt,ass,cuts,se,presets,render,render_cli,mask_preview,cli}.py`
@@ -46,7 +46,7 @@ python -m venv .venv
 
 以下の変更は既存運用や本番ワーカーへ直接影響するため、契約互換・失敗時の挙動・秘密情報マスクを必ず確認する。
 
-- **Sheets スキーマ・ステータス遷移**: `src/clip_pipeline/schema.py`, `src/clip_pipeline/sheets.py`（既存シート列 A〜O や Gemini 定期タスクとの整合）
+- **Sheets スキーマ・ステータス遷移**: `src/clip_pipeline/schema.py`, `src/clip_pipeline/sheets.py`（既存シート列や Gemini 定期タスクとの整合）
 - **Pi 常駐ワーカー・Colab 実行・ロック・クリーンアップ**: `src/clip_pipeline/pi_worker.py`, `src/clip_pipeline/colab_worker.py`, `src/clip_pipeline/colab_job.py`, `pi/poll_worker.py`（ファイルロック、`rclone move` 後の削除安全性、Colab ランタイム解放、エラーメッセージからのトークン／URL 秘密マスク）
 - **デプロイ・CI**: `deploy/deploy_pi.ps1`, `deploy/systemd/*`, `.github/workflows/*`
 - **字幕・SE・校正ルール契約**: `config/mask_presets.yaml`, `config/gemini_proofread_rules.md`（同梱フォント `fonts/` の OFL ライセンス・スタイルタグ互換・`[se:...]` タグ互換）
