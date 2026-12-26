@@ -217,14 +217,18 @@ def test_shorts_switches_at_cut_adjusted_frame_boundaries(tmp_path):
          "-c:v", "libx264", str(raw)],
         capture_output=True, check=True,
     )
-    _, output, _ = render_clip(
+    _, output, command = render_clip(
         clip_id="clip", raw_path=raw, srt_path=srt, out_dir=tmp_path, aspect="9:16", mask_key="IIDX",
         cuts="0.8-2.3", split_ranges="0.5-1.5,2-3.2", config=load_render_config(),
         video_codec="libx264", preset="ultrafast",
     )
     assert probe_media_info(output, video_duration=True) == (2500, False)
+    graph = command[command.index("-filter_complex") + 1]
+    assert "overlay=(W-w)/2:400+(760-h)/2" in graph
+    assert "drawbox=x=0:y=1160:w=1080:h=4" in graph
+    assert "overlay=(W-w)/2:1164+(452-h)/2" in graph
     frame_data = subprocess.check_output(
-        ["ffmpeg", "-v", "error", "-i", str(output), "-vf", "crop=2:2:540:1124",
+        ["ffmpeg", "-v", "error", "-i", str(output), "-vf", "crop=2:2:540:1160",
          "-pix_fmt", "gray", "-f", "rawvideo", "-"],
     )
     pixels = frame_data[::4]
