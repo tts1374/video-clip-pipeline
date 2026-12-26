@@ -80,8 +80,8 @@ class AspectStyle:
     play_res_x: int = 1920
     play_res_y: int = 1080
     margin_h: int = 60
-    intro_telop: OverlayStyle = OverlayStyle("top_center", 960, 112, 1280, 56, 40, 24)
-    persistent_title: OverlayStyle = field(default_factory=lambda: _title_style("top_left", 48, 36, 820, 38, 24, 13))
+    intro_telop: OverlayStyle = OverlayStyle("top_center", 960, 88, 1560, 76, 40, 24)
+    persistent_title: OverlayStyle = field(default_factory=lambda: _title_style("top_left", 48, 28, 1080, 56, 24, 13))
     split_intro_y: int = 424
 
 
@@ -243,7 +243,7 @@ def default_render_config() -> RenderConfig:
         shadow=default.shadow,
         alignment=default.alignment,
         aspects={
-            "16:9": AspectStyle(tag="16x9", font_size=74, margin_v=54),
+            "16:9": AspectStyle(tag="16x9", font_size=106, margin_v=54),
             "9:16": AspectStyle(
                 tag="9x16", font_size=76, margin_v=430, margin_h=150,
                 play_res_x=1080, play_res_y=1920, scale_width=1080, scale_height=1920,

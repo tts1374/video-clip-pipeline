@@ -73,7 +73,7 @@ def test_normalization_setting_and_override(configured, override, normalize):
 
 
 @pytest.mark.parametrize(("aspect", "res", "margins", "sizes"), [
-    ("16:9", (1920, 1080), ("60", "60", "54"), (74, 100, 63, 85)),
+    ("16:9", (1920, 1080), ("60", "60", "54"), (106, 143, 90, 122)),
     ("9:16", (1080, 1920), ("150", "150", "430"), (76, 103, 65, 87)),
 ])
 def test_ass_styles_and_script_info(aspect, res, margins, sizes):
@@ -153,7 +153,7 @@ def test_ass_overlay_layers_and_switch():
     assert r"\q2\an5\pos(" in events[3][-1]
     assert events[3][-1].endswith(intro.replace("\n", r"\N"))
     assert events[6][-1].endswith(title)
-    for name, size in (("IntroTelop", 56), ("PersistentTitle", 38)):
+    for name, size in (("IntroTelop", 76), ("PersistentTitle", 56)):
         assert f"Style: {name},Rounded Mplus 1c ExtraBold,{size},&H00FFFFFF," in ass
 
 
@@ -209,7 +209,7 @@ def test_ass_overlay_preserves_literal_special_characters_and_accent_override(tm
         edited_duration_ms=4000,
     )
     assert ass.count("Dialogue: 1,") == 1
-    assert r"\q2\an5\pos(900,178.6)" in ass
+    assert r"\q2\an5\pos(900,195.6)" in ass
     assert ass.endswith("\\\u2060N \\{\\\u2060pos(1,1)\\}\\N二行目\n")
 
 

@@ -164,7 +164,7 @@ def test_build_render_command_16x9_no_mask() -> None:
     assert "-vf" in cmd
     assert "-filter_complex" not in cmd
     assert cmd[cmd.index("-vf") + 1].startswith("subtitles='/tmp/sub.srt':force_style='")
-    assert "FontSize=74,MarginV=54" in cmd[cmd.index("-vf") + 1]
+    assert "FontSize=106,MarginV=54" in cmd[cmd.index("-vf") + 1]
 
 
 def test_build_render_command_9x16_with_iidx_mask() -> None:

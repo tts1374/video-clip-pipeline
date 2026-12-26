@@ -301,7 +301,7 @@ def test_render_with_cuts_subtitles_and_se_smoke(tmp_path, base_audio):
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not on PATH")
 @pytest.mark.parametrize(("aspect", "width", "height", "intro_y", "title_y", "subtitle_y", "split_ranges"), [
-    ("16:9", 1920, 1080, 112, 36, 950, ""),
+    ("16:9", 1920, 1080, 88, 28, 925, ""),
     ("9:16", 1080, 1920, 688, 280, 1320, ""),
     ("9:16", 1080, 1920, 424, 280, 1320, "00:00-00:03"),
 ])
@@ -343,9 +343,9 @@ def test_ffmpeg_renders_overlays_subtitles_and_intro_se(
         assert any(1420 <= y < 1500 for y in title)
     else:
         assert opening == []
-        for rows, overlay_y in ((intro, intro_y), (title, title_y)):
+        for rows, overlay_y, overlay_height in ((intro, intro_y, 180), (title, title_y, 70)):
             assert overlay_y - 2 <= min(rows) < overlay_y + 30
-            assert all(y < overlay_y + 150 or y >= subtitle_y for y in rows)
+            assert all(y < overlay_y + overlay_height or y >= subtitle_y for y in rows)
     assert all(any(subtitle_y <= y < subtitle_y + 100 for y in rows) for rows in (intro, title))
     samples = array("h", _ffmpeg("-i", str(output), "-ac", "1", "-ar", "48000", "-f", "s16le", "-"))
     assert max(map(abs, samples[:280 * 48])) < 150

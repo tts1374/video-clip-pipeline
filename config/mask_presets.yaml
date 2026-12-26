@@ -113,23 +113,23 @@ subtitles:
       tag: "16x9"
       play_res_x: 1920
       play_res_y: 1080
-      font_size: 74
+      font_size: 106
       margin_v: 54
       margin_h: 60
       intro_telop:
         anchor: "top_center"
         x: 960
-        y: 112
-        max_width: 1280
-        font_size: 56
+        y: 88
+        max_width: 1560
+        font_size: 76
         padding_x: 40
         padding_y: 24
       persistent_title:
         anchor: "top_left"
         x: 48
-        y: 36
-        max_width: 820
-        font_size: 38
+        y: 28
+        max_width: 1080
+        font_size: 56
         padding_x: 24
         padding_y: 13
     "9:16":
