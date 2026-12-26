@@ -74,7 +74,7 @@ def test_normalization_setting_and_override(configured, override, normalize):
 
 @pytest.mark.parametrize(("aspect", "res", "margins", "sizes"), [
     ("16:9", (1920, 1080), ("60", "60", "54"), (74, 100, 63, 85)),
-    ("9:16", (1080, 1920), ("120", "120", "290"), (58, 78, 49, 67)),
+    ("9:16", (1080, 1920), ("150", "150", "430"), (76, 103, 65, 87)),
 ])
 def test_ass_styles_and_script_info(aspect, res, margins, sizes):
     ass = srt_to_ass("", config=load_render_config(), aspect=aspect)
@@ -157,7 +157,7 @@ def test_ass_overlay_layers_and_switch():
         assert f"Style: {name},Rounded Mplus 1c ExtraBold,{size},&H00FFFFFF," in ass
 
 
-@pytest.mark.parametrize(("split_intro", "y"), [(False, 688), (True, 288)])
+@pytest.mark.parametrize(("split_intro", "y"), [(False, 688), (True, 424)])
 def test_shorts_title_is_unboxed_and_concurrent_with_intro(split_intro, y):
     ass = srt_to_ass(
         "", config=load_render_config(), aspect="9:16", edited_duration_ms=4321,
@@ -169,19 +169,19 @@ def test_shorts_title_is_unboxed_and_concurrent_with_intro(split_intro, y):
     assert float(events[0].split("}m ", 1)[1].split()[1]) == y
     title = events[-1]
     assert title.startswith("Dialogue: 2,0:00:00.00,0:00:04.33,PersistentTitle,")
-    assert r"\pos(540,206)\fs43" in title and title.endswith(r"長いタイトルは\N折り返す")
+    assert r"\pos(540,340)\fs57" in title and title.endswith(r"長いタイトルは\N折り返す")
     assert r"\p1" not in title and r"\fad" not in title
 
 
 @pytest.mark.parametrize(("title", "size_tag"), [
     ("両手で挑むダブル譜面", ""),
-    ("左右の皿と鍵盤を同時にさばくダブル譜面", r"\fs69"),
+    ("左右の皿と鍵盤を同時にさばくダブル譜面", r"\fs65"),
 ])
 def test_shorts_title_fits_width_without_wrapping(title, size_tag):
     ass = srt_to_ass("", config=load_render_config(), aspect="9:16", title_text=title, edited_duration_ms=1000)
-    assert "Style: PersistentTitle,Rounded Mplus 1c ExtraBold,90," in ass
+    assert "Style: PersistentTitle,Rounded Mplus 1c ExtraBold,112," in ass
     dialogue = next(line for line in ass.splitlines() if line.startswith("Dialogue: "))
-    assert dialogue.endswith(rf"{{\q2\an5\pos(540,206){size_tag}}}{title}")
+    assert dialogue.endswith(rf"{{\q2\an5\pos(540,340){size_tag}}}{title}")
 
 
 @pytest.mark.parametrize(("text", "line_count"), [("一行のあらすじ", 1), ("初" * 27, 2), ("m" * 30, 2), ("見" * 60, 3)])

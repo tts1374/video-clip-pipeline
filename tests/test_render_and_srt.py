@@ -185,7 +185,7 @@ def test_build_render_command_9x16_with_iidx_mask() -> None:
     assert "scale=180:320:flags=fast_bilinear,boxblur=8:2,scale=1080:1920" in fc
     assert "[full_src]crop=1580*iw/1920:888*ih/1080:32*iw/1920:36*ih/1080" in fc
     assert "overlay=(W-w)/2:656+(608-h)/2" in fc
-    assert "FontSize=58,MarginV=290,MarginL=120,MarginR=120" in fc
+    assert "FontSize=76,MarginV=430,MarginL=150,MarginR=150" in fc
 
 
 @pytest.mark.parametrize("mask", ["なし", "DDR", "IIDX"])

@@ -150,8 +150,8 @@ def _vertical_filters(video_in: str, layout: VerticalLayout, split_ranges: Split
         stages.append(("full", layout.full_crop, 656, 608, f"not({enable_split})" if enable_split else ""))
     if split_ranges:
         stages.extend((
-            ("top", layout.top_crop, 252, 872, enable_split),
-            ("bottom", layout.bottom_crop, 1128, 532, enable_split),
+            ("top", layout.top_crop, 400, 760, enable_split),
+            ("bottom", layout.bottom_crop, 1164, 452, enable_split),
         ))
 
     base = "[v_bg]"
@@ -166,7 +166,7 @@ def _vertical_filters(video_in: str, layout: VerticalLayout, split_ranges: Split
         base = output
     if split_ranges:
         enable_option = f":enable='{enable_split}'" if enable_split else ""
-        filters.append(f"{base}drawbox=x=0:y=1124:w=1080:h=4:color=0x181818:t=fill{enable_option}[v_vertical]")
+        filters.append(f"{base}drawbox=x=0:y=1160:w=1080:h=4:color=0x181818:t=fill{enable_option}[v_vertical]")
     return filters
 
 

@@ -302,8 +302,8 @@ def test_render_with_cuts_subtitles_and_se_smoke(tmp_path, base_audio):
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not on PATH")
 @pytest.mark.parametrize(("aspect", "width", "height", "intro_y", "title_y", "subtitle_y", "split_ranges"), [
     ("16:9", 1920, 1080, 112, 36, 950, ""),
-    ("9:16", 1080, 1920, 688, 165, 1570, ""),
-    ("9:16", 1080, 1920, 288, 165, 1570, "00:00-end"),
+    ("9:16", 1080, 1920, 688, 280, 1320, ""),
+    ("9:16", 1080, 1920, 424, 280, 1320, "00:00-00:03"),
 ])
 def test_ffmpeg_renders_overlays_subtitles_and_intro_se(
     tmp_path, aspect, width, height, intro_y, title_y, subtitle_y, split_ranges,
@@ -311,7 +311,8 @@ def test_ffmpeg_renders_overlays_subtitles_and_intro_se(
     raw = tmp_path / "raw.mp4"
     _ffmpeg("-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=10:d=7", "-c:v", "libx264", str(raw))
     srt = tmp_path / "sub.srt"
-    srt.write_text(_srt((0.8, 7, "本当に繋がった！")), encoding="utf-8")
+    caption = "本当に繋がった！\n最後までつないでいく" if aspect == "9:16" else "本当に繋がった！"
+    srt.write_text(_srt((0.8, 7, caption)), encoding="utf-8")
     _write_tone(tmp_path / "pop.wav", 0.09)
     config = load_render_config()
     _, output, command = render_clip(
@@ -332,13 +333,14 @@ def test_ffmpeg_renders_overlays_subtitles_and_intro_se(
     opening = visible_rows("0.0")
     intro, title = visible_rows("1.5"), visible_rows("6")
     if aspect == "9:16":
-        assert opening and all(160 <= y < 252 for y in opening)
-        assert [y for y in intro if y < 252] == opening
-        assert [y for y in title if y < 252] == opening
-        assert [y for y in visible_rows("6.4") if y < 252] == opening
+        assert opening and all(title_y <= y < 400 for y in opening)
+        assert [y for y in intro if y < 400] == opening
+        assert [y for y in title if y < 400] == opening
+        assert [y for y in visible_rows("6.4") if y < 400] == opening
         assert any(intro_y <= y < intro_y + 130 for y in intro)
-        assert all(y < 252 or intro_y <= y < intro_y + 130 or y >= subtitle_y for y in intro)
-        assert all(y < 252 or y >= subtitle_y for y in title)
+        assert all(y < 400 or intro_y <= y < intro_y + 130 or subtitle_y <= y < 1500 for y in intro)
+        assert all(y < 400 or subtitle_y <= y < 1500 for y in title)
+        assert any(1420 <= y < 1500 for y in title)
     else:
         assert opening == []
         for rows, overlay_y in ((intro, intro_y), (title, title_y)):
